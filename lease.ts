@@ -1,4 +1,12 @@
-import type { AudioClient, OutputLoss, PcmStream, SharedOutput, SharedTrack, StartRequest } from "./contract.web.ts";
+import type {
+	AudioClient,
+	NativeRoute,
+	OutputLoss,
+	PcmStream,
+	SharedOutput,
+	SharedTrack,
+	StartRequest,
+} from "./contract.web.ts";
 import { followOutput, sessionInterrupted, systemPaused } from "./hold.ts";
 import { playbackLane } from "./lane.ts";
 import { session, startRequests } from "./request.ts";
@@ -42,6 +50,8 @@ export function offerOutput(
 ) {
 	const lifetime = new AbortController();
 	const { signal } = lifetime;
+	let nativeRoute: NativeRoute | undefined;
+	let nativeView: Window | undefined;
 	let track: SharedTrack | undefined;
 	let interrupt: ((reason: OutputLoss) => void) | undefined;
 	let watch: ReturnType<typeof followOutput> | undefined;
@@ -60,6 +70,7 @@ export function offerOutput(
 		interrupt?.(reason);
 	}
 	function check(tap: boolean) {
+		if (context.state !== "running" || sessionInterrupted()) nativeRoute?.dispose();
 		if (context.state !== "running") {
 			preparing?.abort();
 			clearRemote?.();
@@ -86,6 +97,7 @@ export function offerOutput(
 	function revoke() {
 		if (signal.aborted) return;
 		lifetime.abort();
+		nativeRoute?.dispose();
 		preparing?.abort();
 		context.removeEventListener("statechange", changed);
 		document.removeEventListener("visibilitychange", visibility);
@@ -94,6 +106,78 @@ export function offerOutput(
 		track?.dispose();
 		done();
 		notify(() => client.closed(output));
+	}
+	function native(element: HTMLAudioElement): NativeRoute | undefined {
+		if (nativeRoute || track || budget.decoding || !ready() || !current()) return;
+		const owner = element.ownerDocument;
+		const view = owner?.defaultView;
+		if (
+			!view ||
+			view.document !== owner ||
+			!(element instanceof view.HTMLAudioElement) ||
+			!element.paused ||
+			element.srcObject ||
+			element.hasAttribute("src") ||
+			element.readyState !== 0 ||
+			element.networkState !== 0 ||
+			element.querySelector("source") ||
+			element.autoplay
+		)
+			return;
+		const lifetime = new AbortController();
+		let source: MediaElementAudioSourceNode | undefined;
+		let node: GainNode | undefined;
+		function dispose() {
+			if (lifetime.signal.aborted) return;
+			notify(() => element.pause());
+			notify(() => source?.disconnect());
+			notify(() => node?.disconnect());
+			if (nativeRoute === route) {
+				nativeRoute = undefined;
+				nativeView = undefined;
+				requests.cancel();
+			}
+			lifetime.abort();
+		}
+		const route: NativeRoute = Object.freeze({
+			signal: lifetime.signal,
+			dispose,
+			gain(value: number) {
+				if (nativeRoute !== route || !node || !Number.isFinite(value) || value < 0 || value > 1) return false;
+				if (!current() || context.state !== "running" || sessionInterrupted()) {
+					dispose();
+					return false;
+				}
+				try {
+					node.gain.setTargetAtTime(value, context.currentTime, value < 1 ? 0.012 : 0.085);
+					return true;
+				} catch {
+					dispose();
+					return false;
+				}
+			},
+		});
+		try {
+			source = context.createMediaElementSource(element);
+			node = context.createGain();
+			source.connect(node);
+			node.connect(context.destination);
+			const options = { signal: lifetime.signal };
+			view.addEventListener("pagehide", dispose, options);
+			session()?.addEventListener?.(
+				"statechange",
+				() => {
+					if (sessionInterrupted()) dispose();
+				},
+				options,
+			);
+			nativeRoute = route;
+			nativeView = view;
+			return route;
+		} catch {
+			dispose();
+			return;
+		}
 	}
 	async function stream(
 		source: PcmStream,
@@ -105,6 +189,7 @@ export function offerOutput(
 		const handoff = pending && pending.token === request ? pending : undefined;
 		const primer = request === undefined ? primerPaused && paused() : requests.primer(request);
 		if (
+			nativeRoute ||
 			(handoff ? !handoff.valid() : track) ||
 			budget.decoding ||
 			command.aborted ||
@@ -166,6 +251,7 @@ export function offerOutput(
 	): Promise<SharedTrack> {
 		const primer = request === undefined ? primerPaused && paused() : requests.primer(request);
 		if (
+			nativeRoute ||
 			track ||
 			budget.decoding ||
 			signal.aborted ||
@@ -450,11 +536,12 @@ export function offerOutput(
 				requests.cancel();
 				return;
 			}
-			return requests.requestStart(command, primerPaused);
+			return requests.requestStart(command, primerPaused, nativeView);
 		},
 		requestSwitch: (active: SharedTrack, command: AbortSignal, ended?: boolean | "resume") =>
 			requestSwitch?.(active, command, ended),
 		usePrepared: (command: AbortSignal, token: object) => !pending && requests.prepared(command, token),
+		native,
 		stream,
 		decode,
 		revoke,

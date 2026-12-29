@@ -27,7 +27,13 @@ export interface PcmStream {
 	readonly frames: number;
 	read(firstFrame: number, frameCount: number, signal: AbortSignal): Promise<readonly Float32Array[]>;
 }
+export interface NativeRoute {
+	readonly signal: AbortSignal;
+	gain(value: number): boolean;
+	dispose(): void;
+}
 export interface SharedOutput {
+	native?(element: HTMLAudioElement): NativeRoute | undefined;
 	readonly epoch: number;
 	readonly available: boolean;
 	readonly sampleRate: number;

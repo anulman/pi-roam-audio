@@ -25,7 +25,7 @@ export function startRequests(
 	function cancel() {
 		current?.close(true);
 	}
-	function requestStart(signal: AbortSignal, primerPaused = false): StartRequest | undefined {
+	function requestStart(signal: AbortSignal, primerPaused = false, owner?: Window): StartRequest | undefined {
 		cancel();
 		if (!(signal instanceof AbortSignal) || signal.aborted) return;
 		const controller = new AbortController();
@@ -49,7 +49,8 @@ export function startRequests(
 			const route = session();
 			const mode = route?.type;
 			const proof = mode === "playback" ? mutedPlayback?.() : undefined;
-			const media = globalThis.navigator?.mediaSession;
+			const top = globalThis.navigator?.mediaSession;
+			const media = owner ? owner.navigator.mediaSession : top;
 			let paused = media?.playbackState === "paused" && primerPaused === true;
 			function valid() {
 				try {
@@ -63,7 +64,9 @@ export function startRequests(
 						context.state !== "running" ||
 						document.visibilityState !== "hidden" ||
 						session() !== route ||
-						media !== globalThis.navigator?.mediaSession
+						top !== globalThis.navigator?.mediaSession ||
+						(owner && owner.navigator.mediaSession !== media) ||
+						(owner && owner !== window && top?.playbackState === "paused")
 					)
 						return false;
 					if (route && (route.type !== mode || ("state" in route && route.state !== "active"))) return false;

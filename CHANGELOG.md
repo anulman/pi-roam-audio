@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.7.0]
+
+Route a primed, seekable audio element through the provider's existing output. Keep gain across browser transport actions and cut the route on interruption or revocation.
+
 ## [0.6.0]
 
 Add a one-use stream handoff on an attached output for active transport commands, genuine queue progression and a delivered media Play after Pause. Keep the existing gain and do not cut a playing track on rejected handoffs.
