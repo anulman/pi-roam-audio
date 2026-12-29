@@ -91,3 +91,11 @@ if (!track || !start || !track.gain(0.25) || !track.start(start)) track?.cut();
 Each lease can hold four sources of up to four seconds each, one or two planar channels of normalized finite samples. PCM is copied. `at(integer)` issues an immutable per-lease render position within five seconds. `start(from, until?)` schedules one shot, with optional exclusive end not past the buffer. `gain(level, at?)` takes 0–1 linear amplitude and up to 64 time-ordered edits. Scheduled commands need at least 256 frames lead at acceptance; use more for busy pages. Gain sums can clip; choose headroom. `active` means not yet cut or naturally ended, not audible. `cut()` is terminal, disconnects even a pending start, and cannot retract already rendered samples. No loop, decoding, stream, seek, rejoin or automatic resume on the generic PCM surface.
 
 While hidden, existing output can finish, but generic creation and scheduling are declined. Revocation, pagehide, observed non-running output, system interruption or observed pause retires generic lanes. Any controller receiving a native pause must cut/revoke directly; Media Session playbackState has no reliable change event. Browser throttling and hardware timing remain outside this API. Never route capture through this output interface or use render frames to decide when microphone samples are safe.
+
+## Optional diagnostics
+
+For chat-controlled diagnostics, install [Pi Roam Debug](https://github.com/anulman/pi-roam-debug) using this exact source:
+
+`https://github.com/anulman/pi-roam-debug@7ad8ef781efb3ca99be24cf2b8264eb5d5d4ddc3`
+
+Collection is off by default. Ask the assistant to turn on debug mode, reproduce the issue, then ask it to read the events. The local buffer rolls over after three minutes. Events read into chat may remain in the conversation after collection stops.
