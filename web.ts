@@ -1,14 +1,14 @@
-import {inspect} from "./debug-web.ts";
 import { defineFacet } from "@earendil-works/pi-roam/v1";
 import { PageConnection, pageHold, useHeld, useHost, useMe, useRegistry } from "@earendil-works/pi-roam/v1/web";
 import { useLayoutEffect } from "react";
 import { AudioClients, AudioProviders } from "./contract.web.ts";
+import { inspect } from "./debug-web.ts";
 import { compatible, repository } from "./distribution.ts";
 import { registerRoutes } from "./routes.ts";
 import { Sources } from "./sources.ts";
 
 export default defineFacet((host, self) => {
-	inspect(host,self);
+	inspect(host, self);
 	const routes = registerRoutes(host);
 	pageHold(self, function Playback() {
 		const page = useHost();
