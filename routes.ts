@@ -29,7 +29,7 @@ export function offers() {
 				if (table.filter((item) => item.plugin === row.plugin).length === 1) result.set(row.plugin, row.value);
 			}
 			const token = Object.freeze({});
-			tables.set(token, result);
+			if (result.size === table.length) tables.set(token, result);
 			return token;
 		},
 		read(token: object | undefined) {

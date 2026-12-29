@@ -1,12 +1,48 @@
-import { allow, constant, defineFacet, deny } from "@earendil-works/pi-roam/v1";
-import { ServerRuntime, type SourcesListing } from "@earendil-works/pi-roam/v1/server";
+import { allow, constant, defineFacet, deny, switchedOff } from "@earendil-works/pi-roam/v1";
+import {
+	type AppliedIdentity,
+	type OwedState,
+	ServerRuntime,
+	type SourcesListing,
+	type SwitchProjection,
+} from "@earendil-works/pi-roam/v1/server";
 import { declare } from "./debug-server.ts";
 import { distributionURL } from "./distribution.ts";
 import { type Source, Sources } from "./sources.ts";
 import { allowNative } from "./stream-http.ts";
 
-export function eligible(list: SourcesListing, ids: readonly string[]): Source[] {
-	if (list.kind !== "ready") return [];
+type Deployment = { applied: AppliedIdentity; owed: OwedState; projection: SwitchProjection };
+function independent(list: Extract<SourcesListing, { kind: "ready" }>, repository: string, deployment?: Deployment) {
+	const sources = list.sources.filter((s) => s.repository === repository);
+	if (deployment) {
+		const { owed, applied } = deployment;
+		if (owed.repositories.some((r) => r.repository === repository)) return false;
+		if (
+			Object.values(applied.kinds).some((rows) =>
+				rows.some((r) => r.plugin === repository || r.plugin.startsWith(`${repository}/`)),
+			)
+		)
+			return false;
+	}
+	if (!sources.length) return true;
+	const source = sources[0];
+	if (
+		!deployment ||
+		sources.length !== 1 ||
+		!source?.admitted ||
+		source.state?.kind !== "ready" ||
+		source.case !== "current" ||
+		source.pending !== null ||
+		!source.boundary.length
+	)
+		return false;
+	return source.boundary.every(({ plugin }) => {
+		const rows = deployment.projection.filter((s) => s.plugin === plugin);
+		return rows.length === 1 && !!rows[0] && switchedOff(rows[0].switch) && !deployment.owed.plugins[plugin];
+	});
+}
+export function eligible(list: SourcesListing, ids: readonly string[], absent = "", deployment?: Deployment): Source[] {
+	if (list.kind !== "ready" || (absent && !independent(list, absent, deployment))) return [];
 	const result: Source[] = [];
 	for (const id of new Set(ids)) {
 		const matches = list.sources.filter((row) => row.repository === id);
@@ -38,10 +74,19 @@ export default defineFacet((host, self) => {
 	allowNative(host);
 	host.serve(
 		Sources,
-		({ ids }, _principal, _admission, self) => {
+		({ ids, absent }, _principal, _admission, self) => {
 			const runtime = self.registry(ServerRuntime);
 			const sources = self.follow((observer, ctx) => runtime.value.plugins.sources.listed(observer, ctx));
-			return { eligible: self.derive([sources], ([list]) => eligible(list, ids.split(",").slice(0, 3))) };
+			const keys = ids.split(",").slice(0, 3);
+			if (!absent) return { eligible: self.derive([sources], ([list]) => eligible(list, keys)) };
+			const applied = self.follow((o, c) => runtime.value.plugins.applied(o, c));
+			const owed = self.follow((o, c) => runtime.value.plugins.owed(o, c));
+			const projection = self.follow((o, c) => runtime.value.plugins.projection(o, c));
+			return {
+				eligible: self.derive([sources, applied, owed, projection], ([list, applied, owed, projection]) =>
+					eligible(list, keys, absent, { applied, owed, projection }),
+				),
+			};
 		},
 		{
 			admit: (_params, principal) =>

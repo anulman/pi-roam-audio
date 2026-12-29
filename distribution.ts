@@ -50,3 +50,13 @@ export function standalone(sources: readonly Source[], client: string, marker: o
 		return false;
 	}
 }
+
+export function optionalProvider(marker: object) {
+	try {
+		const pin = field(marker, "provider");
+		if (pin === undefined && !Object.hasOwn(marker, "provider")) return "";
+		const id = field(pin, "id");
+		if (typeof id === "string" && id.length <= 128 && /^git-[a-z0-9-]+$/.test(id)) return id;
+	} catch {}
+	return undefined;
+}

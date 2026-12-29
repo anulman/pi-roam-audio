@@ -3,7 +3,7 @@ import test from "node:test";
 import { createHost } from "@earendil-works/chord";
 import { BACKGROUND_CONTEXT as ctx, defineFacet } from "@earendil-works/pi-roam/v1";
 import { AudioClients, AudioProviders, clientInbox, providerInbox } from "../contract.web.ts";
-import { address, compatible, repository } from "../distribution.ts";
+import { address, compatible, optionalProvider, repository } from "../distribution.ts";
 import { offers, registerRoutes } from "../routes.ts";
 import { eligible } from "../server.ts";
 
@@ -17,7 +17,8 @@ test("only unique untyped Git markers are eligible and none are readable from th
 	assert.deepEqual(Object.keys(token), []);
 	assert.equal(registry.read(token).get(client), item.value);
 	for (const table of [[item, item], [{ ...item, type: "object" }], [{ ...item, plugin: "alias" }]])
-		assert.equal(registry.read(registry.compose(table)).size, 0);
+		assert.equal(registry.read(registry.compose(table)), undefined);
+	assert.equal(registry.read(registry.compose([])).size, 0);
 });
 
 test("only manager-approved exact current HTTPS commit pins are candidates", () => {
@@ -40,6 +41,36 @@ test("only manager-approved exact current HTTPS commit pins are candidates", () 
 	const sources = (...rows) => eligible({ kind: "ready", sources: rows }, [client]);
 	assert.deepEqual(sources(row), [{ id: client, url: running.url, commit: running.commit }]);
 	assert.deepEqual(sources(row, row), []);
+	const source = { ...row, repository: provider, boundary: [{ plugin: "example.adapter" }] };
+	const off = {
+		applied: { kinds: { web: [] } },
+		owed: { plugins: {}, repositories: [] },
+		projection: [{ plugin: "example.adapter", switch: { kind: "free", on: false, from: "app" } }],
+	};
+	const check = (changes, entry = source) =>
+		eligible({ kind: "ready", sources: [row, entry] }, [client], provider, { ...off, ...changes });
+	assert.deepEqual(check({}), sources(row));
+	assert.deepEqual(check({}, { ...source, pending: { kind: "remove" } }), []);
+	for (const changes of [
+		{ projection: [] },
+		{ projection: [{ plugin: "example.adapter", switch: { kind: "free", on: true } }] },
+		{ applied: { kinds: { web: [{ plugin: provider }] } } },
+		{ owed: { plugins: { "example.adapter": "off" }, repositories: [] } },
+	])
+		assert.deepEqual(check(changes), []);
+	const absence = optionalProvider(Object.freeze({ provider: Object.freeze({ id: provider }) }));
+	assert.equal(absence, provider);
+	for (const extra of [
+		{ repository: provider },
+		{ repository: provider, pending: {} },
+		{ ...row, repository: provider, admitted: false },
+	]) {
+		assert.deepEqual(eligible({ kind: "ready", sources: [row, extra] }, [client], absence), []);
+	}
+	assert.deepEqual(
+		eligible({ kind: "ready", sources: [row, { repository: "git-stock" }] }, [client], absence),
+		sources(row),
+	);
 	for (const change of [
 		{ source: "git:github.com/other/pi-roam-synthetic" },
 		{ repository: other },
@@ -208,3 +239,31 @@ test("roles bind to this distribution and exact revisions, never a legacy or mut
 		assert(!compatible(all, provider, client, from, bad));
 	assert(!compatible(all, client, provider, from, to));
 });
+
+for (const state of ["absent", "malformed"])
+	test(`standalone endpoint with ${state} provider registry`, async () => {
+		const host = createHost({ readyTimeout: 1500 });
+		let routes;
+		const module = {
+			name: "git-audio",
+			facet: defineFacet((h) => {
+				routes = registerRoutes(h);
+			}),
+		};
+		const b = adapter(client);
+		const invalid = {
+			name: "git-synthetic",
+			facet: defineFacet((_, self) => {
+				if (state === "malformed") self.contribute(AudioProviders, "untyped");
+			}),
+		};
+		try {
+			assert.deepEqual((await host.load([b, module, invalid], ctx)).failed, []);
+			await turn();
+			routes.select({ client, allowed: () => true });
+			await turn();
+			assert.equal(!!b.read(host), state === "absent");
+		} finally {
+			await host.close(ctx);
+		}
+	});

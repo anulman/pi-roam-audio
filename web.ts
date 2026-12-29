@@ -3,7 +3,7 @@ import { PageConnection, pageHold, useHeld, useHost, useMe, useRegistry } from "
 import { useLayoutEffect } from "react";
 import { AudioClients, AudioProviders } from "./contract.web.ts";
 import { inspect } from "./debug-web.ts";
-import { compatible, repository, standalone } from "./distribution.ts";
+import { compatible, optionalProvider, repository, standalone } from "./distribution.ts";
 import { registerRoutes } from "./routes.ts";
 import { Sources } from "./sources.ts";
 
@@ -21,9 +21,10 @@ export default defineFacet((host, self) => {
 		const output = outputs?.size === 1 ? outputs.entries().next().value : undefined;
 		const input = inputs?.size === 1 ? inputs.entries().next().value : undefined;
 		const connected = useRegistry(PageConnection) === "connected";
+		const absent = output ? "" : input && outputs?.size === 0 ? optionalProvider(input[1]) : undefined;
 		const params =
-			person && connected && (output || outputs?.size === 0) && input
-				? { ids: [repository, output?.[0], input[0]].filter(Boolean).join(",") }
+			person && connected && absent !== undefined && input
+				? { absent, ids: [repository, output?.[0], input[0]].filter(Boolean).join(",") }
 				: undefined;
 		const proof = useHeld(Sources, params, ["eligible"]);
 		const sources = proof.kind === "ready" ? proof.held.data.eligible : undefined;
