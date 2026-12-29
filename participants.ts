@@ -2,20 +2,6 @@ import { systemPaused } from "./hold.ts";
 import { offerPlayback } from "./mixer.ts";
 import type { PlaybackClient, PlaybackLease } from "./mixer.web.ts";
 
-/** Deny by default. Trust exact Roam contribution metadata, not claims in a client's value. */
-export function trustedClients(
-	entries: readonly { plugin: string; type?: unknown; value: PlaybackClient }[],
-	allow: readonly string[],
-) {
-	const accepted: PlaybackClient[] = [];
-	for (const id of new Set(allow)) {
-		const matches = entries.filter((entry) => entry.plugin === id && entry.type === undefined);
-		if (matches.length !== 1) continue;
-		const client = matches[0]?.value;
-		if (client && !accepted.includes(client) && accepted.length < 4) accepted.push(client);
-	}
-	return Object.freeze(accepted);
-}
 function permission(client: PlaybackClient) {
 	try {
 		const signal = client.permission();

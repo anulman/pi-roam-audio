@@ -1,5 +1,3 @@
-import { audio } from "./plugin.ts";
-
 /** Immutable mark. Only the issuing output lease can use it. */
 export interface OutputFrame {
 	readonly frame: number;
@@ -28,6 +26,3 @@ export interface PlaybackClient {
 	ready(output: PlaybackLease): void;
 	closed(output: PlaybackLease): void;
 }
-export const PlaybackClients = audio.registry<PlaybackClient, readonly PlaybackClient[]>("playback-clients", {
-	version: 1,
-});

@@ -2,54 +2,167 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { createHost } from "@earendil-works/chord";
 import { BACKGROUND_CONTEXT as ctx, defineFacet } from "@earendil-works/pi-roam/v1";
-import { AudioClients } from "../contract.web.ts";
-import audio from "../web.ts";
+import { AudioClients, AudioProviders, clientInbox, providerInbox } from "../contract.web.ts";
+import { offers, registerRoutes } from "../routes.ts";
+import { eligible } from "../server.ts";
 
-test("exact client registry identity, no aliases or ambiguous selection", async () => {
-	const host = createHost({ readyTimeout: 2000 });
-	const coordinator = { name: "anulman.audio", facet: audio };
-	const client = { prepare: () => false };
-	const peer = (name) => ({ name, facet: defineFacet((_host, self) => self.contribute(AudioClients, client)) });
-	const canonical = "anulman.music";
+const provider = "git-provider",
+	client = "git-client",
+	other = "git-other";
+test("only unique untyped Git markers are eligible and none are readable from the public value", () => {
+	const registry = offers();
+	const item = { plugin: client, value: {}, version: 2 };
+	const token = registry.compose([item]);
+	assert.deepEqual(Object.keys(token), []);
+	assert.equal(registry.read(token).get(client), item.value);
+	for (const table of [[item, item], [{ ...item, type: "object" }], [{ ...item, plugin: "alias" }]])
+		assert.equal(registry.read(registry.compose(table)).size, 0);
+});
+
+test("only manager-approved exact current HTTPS commit pins are candidates", () => {
+	const running = {
+		kind: "git",
+		url: "https://github.com/example/synthetic",
+		ref: { kind: "commit" },
+		commit: "7".repeat(40),
+	};
+	const row = {
+		repository: client,
+		running,
+		pinned: true,
+		admitted: true,
+		case: "current",
+		state: { kind: "ready" },
+		pending: null,
+	};
+	const sources = (...rows) => eligible({ kind: "ready", sources: rows }, [client]);
+	assert.deepEqual(sources(row), [{ id: client, url: running.url, commit: running.commit }]);
+	assert.deepEqual(sources(row, row), []);
+	for (const change of [
+		{ repository: other },
+		{ running: null },
+		{ case: "changed" },
+		{ pending: {} },
+		{ state: { kind: "missing" } },
+		{ admitted: false },
+		{ pinned: false },
+	])
+		assert.deepEqual(sources({ ...row, ...change }), []);
+	for (const change of [
+		{ kind: "dir" },
+		{ url: "http://example.test" },
+		{ commit: "1234" },
+		...["tag", "branch", "head"].map((kind) => ({ ref: { kind } })),
+	])
+		assert.deepEqual(sources({ ...row, running: { ...running, ...change } }), []);
+});
+
+function adapter(name) {
+	const key = Object.freeze({});
+	const inbox = name === provider ? providerInbox(name) : clientInbox(name);
+	const privatePorts = new WeakMap();
+	const facet = defineFacet((host, self) => {
+		host.serve(inbox, {
+			compose(rows) {
+				const value = Object.freeze({});
+				const trusted = rows.filter(
+					(r) => r.plugin === "git-audio" && r.type === "anulman.audio.routes" && r.version === 1,
+				);
+				if (trusted.length === 1) privatePorts.set(value, trusted[0].value);
+				return value;
+			},
+		});
+		self.contribute(name === provider ? AudioProviders : AudioClients, key);
+	});
+	return { name, facet, key, inbox, read: (host) => privatePorts.get(host.usableRegistry(inbox)?.value) };
+}
+const turn = () => new Promise((r) => setImmediate(r));
+test("two clients coexist; only the approved role can bind, and old ports expire", async () => {
+	const host = createHost({ readyTimeout: 1500 });
+	let routes;
+	const audio = {
+		name: "git-audio",
+		facet: defineFacet((h) => {
+			routes = registerRoutes(h);
+		}),
+	};
+	const a = adapter(provider),
+		b = adapter(client),
+		c = adapter(other);
+	const impostor = {
+		name: "git-pretender",
+		facet: defineFacet((_, self) => self.contribute(b.inbox, { client: () => assert.fail("wrong endpoint") })),
+	};
+	const grant = new AbortController();
 	try {
-		await host.load([coordinator], ctx);
-		const clients = await host.registry(AudioClients, ctx);
-		assert.equal(clients.value, undefined);
-		for (const [names, allowed] of [
-			[[`${canonical}-suffix`], false],
-			[["other.music"], false],
-			[[canonical], true],
-			[["other.music", canonical], true],
-			[[], false],
-		]) {
-			await host.reload([coordinator, ...names.map(peer)], ctx);
-			assert.equal(clients.value, allowed ? client : undefined, names.join(","));
-		}
+		await host.load([a, b, c, audio, impostor], ctx);
+		await turn();
+		assert(!a.read(host) && !b.read(host) && !c.read(host));
+		routes.select({ provider, client, allowed: () => true });
+		await turn();
+		const p = a.read(host),
+			q = b.read(host);
+		assert(p && q && !c.read(host));
+		assert(!p.provider(b.key) && !q.client(c.key, {}, grant.signal));
+		const participant = p.provider(a.key);
+		assert.equal(p.provider(a.key), participant);
+		const attached = q.client(b.key, {}, grant.signal);
+		assert(attached && !attached.aborted);
+		assert(!q.client(b.key, {}, grant.signal));
+		routes.select({ provider, client: other, allowed: () => true });
+		assert(attached.aborted);
+		await turn();
+		assert(!b.read(host) && c.read(host));
+		assert(!p.provider(a.key) && !participant.begin() && !q.client(b.key, {}, grant.signal));
+		const binding = c.read(host).client(c.key, {}, grant.signal);
+		await host.reload([a, b, audio, impostor], ctx);
+		await turn();
+		assert(binding.aborted && !a.read(host));
 	} finally {
 		await host.close(ctx);
 	}
 });
 
-test("typed and duplicate client offers do not select an output", () => {
-	let choose;
-	const done = {};
-	assert.throws(
-		() =>
-			audio.setup(
-				{
-					serve(key, handler) {
-						if (key === AudioClients) {
-							choose = handler.compose;
-							throw done;
-						}
+for (const collision of ["registration", "inbox"])
+	test(`first-served ${collision} conflict cannot receive a callback or playback endpoint`, async () => {
+		const host = createHost({ readyTimeout: 1000 });
+		const a = adapter(provider),
+			b = adapter(client),
+			c = adapter(other);
+		const seen = [];
+		const rival = {
+			name: "git-aaa",
+			facet: defineFacet((h) =>
+				h.serve(collision === "registration" ? AudioClients : b.inbox, {
+					compose(rows) {
+						seen.push(...rows.map((r) => r.value));
+						return Object.freeze({});
 					},
-				},
-				{},
+				}),
 			),
-		(error) => error === done,
-	);
-	const offer = { plugin: "anulman.music", value: {} };
-	assert.equal(choose([offer]), offer.value);
-	assert.equal(choose([{ ...offer, type: "alternate" }]), undefined);
-	assert.equal(choose([offer, { ...offer }]), undefined);
-});
+		};
+		let routes;
+		const audio = {
+			name: "git-audio",
+			facet: defineFacet((h) => {
+				routes = registerRoutes(h);
+			}),
+		};
+		try {
+			const result = await host.load([rival, a, b, c, audio], ctx);
+			assert(result.failed.length);
+			await turn();
+			routes?.select({ provider, client, allowed: () => true });
+			await turn();
+			assert(!a.read(host) && !b.read(host) && !c.read(host));
+			assert(seen.every((value) => value === b.key || value === c.key || value === undefined));
+			if (collision === "registration") assert(seen.includes(b.key));
+			if (collision === "inbox") {
+				routes.select({ provider, client: other, allowed: () => true });
+				await turn();
+				assert(a.read(host) && c.read(host));
+			}
+		} finally {
+			await host.close(ctx);
+		}
+	});

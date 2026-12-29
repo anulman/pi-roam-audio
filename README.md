@@ -1,44 +1,39 @@
 # Pi Roam Audio
 
-An optional, page-local playback mixer for [Pi Roam](https://github.com/earendil-works/pi). It lets approved plugins share the playback context opened by a compatible [Voice fork](https://github.com/anulman/pi-roam-voice). It is not a music player. Installing it alone produces no sound, settings panel or new controls.
+A page-local playback mixer for Pi Roam 1.12. A provider can lend its existing playback output to an approved client. Audio has no microphone access, track library, playback controls or hard dependency on either role. It does not create a new audio context.
 
-## Install from GitHub
+## Install and approve
 
-Tested against Pi Roam 1.12.0. Use **Plugins → Add plugin** with `https://github.com/anulman/pi-roam-audio@` followed by the **full 40-character commit SHA** approved by the Voice fork. The fork checks the HTTPS source and commit. A tag, branch, unpinned URL or different commit is not sufficient.
-
-To look up the release commit, run:
-
-```sh
-git ls-remote https://github.com/anulman/pi-roam-audio refs/tags/v0.2.0
-```
-
-Check the result against the approved commit in the Voice fork before installing. For the CLI, set `AUDIO_SHA` to that full commit and run:
+1. Check that both adapters support the same **exact Audio commit**. In **Plugins → Add plugin**, enter `https://github.com/anulman/pi-roam-audio@` followed by that full 40-character commit. Alternatively, set `AUDIO_SHA` and run:
 
 ```sh
 pi-roam plugin install "https://github.com/anulman/pi-roam-audio@${AUDIO_SHA:?Set AUDIO_SHA first}"
 ```
 
-Review the source before installing and follow Pi Roam’s prompts to apply it. This is a Git distribution, not an npm release.
+2. Install each adapter from its own pinned HTTPS GitHub URL with `@` and a full commit. Apply changes and reload the page. A branch, tag, local folder or matching manifest name is not sufficient.
+3. In **Settings → Audio**, verify both repository URLs, revisions and roles. Choose **Approve pair**. This saves one pairing for this browser and account using a Pi Roam page slot. It does not start playback, enable a client’s own permissions or grant access to files. Start the provider with a fresh foreground gesture after approval.
+4. Use **Revoke approval** to disconnect the pair. A different adapter revision or role requires explicit approval. Replacing the pair ends the previous route. An unchanged pair can reconnect on later visits; a disconnected page has no live route. The last saved pair can be revoked even while an adapter is absent.
 
-- Stock Voice does not provide the required output hook. The Voice build must support `badlogic.voice.output-participant` v1 and recognize this Git source. A folder install or differently named fork has a different contributor identity.
-- There is no public Music client in this release. The file adapter only selects a single untyped `anulman.music` contributor. Other contributors do not receive playback access. No generic PCM clients are approved by default.
-- Contributor names are Pi Roam source identities, not plugin titles or manifest names. They do not authenticate a revision. Plugins share a trusted page; install only code you trust.
+Install only code you trust. These checks isolate cooperative plugins at the API boundary; they are not a sandbox against malicious JavaScript sharing the page or browser storage. The server facet checks requested plugin source keys against the manager’s current, admitted, pinned Git artifacts. It returns matching repository coordinates and commits to signed-in people, not the full manager listing. No media goes through the server.
+
+## Adapter contract
+
+`contract.web.ts` defines the public structural types. An adapter may declare these locally so Audio remains optional. Both roles must independently verify Audio’s exact HTTPS commit and manager identity, including on reconnect. Audio pins neither role in its code.
+
+- Use `plugin("anulman.audio")` for the following registries. Contribute a fresh opaque per-facet object to `providers` v1 or `clients` v2, untyped. Do not contribute callbacks, a context or media. The composed registration table is opaque. A duplicate offer is ineligible.
+- Serve your own `provider-inbox-<repository>` v1 or `client-inbox-<repository>` v1, using your exact Pi Roam Git repository key. Only accept a single v1 contribution from the verified Audio repository with object type `anulman.audio.routes`. Keep its endpoint private, for example by returning an opaque token from `compose` and indexing a facet-local `WeakMap` by that token. Never publish the endpoint through a registry value. With no verified endpoint, continue standalone.
+- Audio declares the per-role routes when its local object opens. Up to 32 distinct adapter keys can register. One approved pair is active. An undefined port means no authorization. The provider calls `port.provider(marker)` to get a stable participant for the current generation only. A client calls `port.client(marker, receiver, permissionSignal)` for decoded files or `port.pcm(marker, receiver, permissionSignal)` for PCM. A successful binding returns an `AbortSignal`, not a playback lease. Abort the permission signal on teardown. Do not reuse retired ports or registrations.
+- Call `participant.begin()` synchronously during a trusted, visible user gesture. The provider alone owns output policy. On success call `attach(playbackContext, optionalAuthority)` once, check `beforeResume(explicit)` as applicable and `cancel()` on exit. `attached?.()` reports a live accepted decoded output, not audibility. Clients receive revocable operations, never the provider’s context, native nodes or capture streams.
 
 ## Playback lifecycle
 
-No server, worker, microphone, storage, network, audio session requests or new audio contexts. Voice owns capture, echo cancellation and the playback context. Clients own user permission and transport. Ordinary Voice playback is independent when no client is available.
+During a visible trusted start, the coordinator checks the client's opt-in token and lets it prepare synchronously. The provider offers its playback output when ready. A hidden page, cancellation, changed token or ten-second wait invalidates pending preparation. A live lease exposes one decoded track at a time, not the context or its nodes. No media or IDs enter the registry. The client revokes on identity, permission or library changes and preflights encoded bytes before decoding. The coordinator checks a 32 MiB encoded limit, one decode in flight and 64 MiB stereo-or-mono decoded limit. This is not a memory sandbox: browser decoding precedes the decoded limit.
 
-In a visible trusted Voice start, the coordinator checks the client's opt-in token and lets it prepare synchronously. Voice offers its output only after opening the mic. A hidden page, cancellation, changed token or ten-second wait invalidates pending preparation. A live lease exposes one decoded track at a time, not the context or its nodes. No media or IDs enter the registry. The client revokes on identity, permission or library changes and preflights encoded bytes before decoding. The coordinator checks a 32 MiB encoded limit, one decode in flight and 64 MiB stereo-or-mono decoded limit. This is not a memory sandbox: browser decoding precedes the decoded limit.
-
-Track controls are start, position, pause, 20% ducking and disposal. A brief visibility-related suspension can wait passively up to 12 seconds for the same clock. For WebKit’s `interrupted` context state, this requires the same explicitly active `play-and-record` session or an active `playback` session with the same Voice-owned intentional-mute signal from `attach(context, mutedPlayback?)`, no paused Media Session, and an interruption within 1 second of hiding or 150 ms of returning. Revocation of that signal, session interruption, route loss or playhead drift ends that hold. No automatic resume. Explicit Voice unblock discards a suspended track first. Leaving Voice, revocation, unloading, pagehide and context closure detach the client; manual playback or queue restoration belongs to the client. Mute and barge-in do not close output.
+Track controls are start, position, pause, 20% ducking and disposal. A brief visibility-related suspension can wait passively up to 12 seconds for the same clock. For WebKit’s `interrupted` context state, this requires the same explicitly active `play-and-record` session or an active `playback` session with the same provider-owned intentional-mute signal from `attach(context, mutedPlayback?)`, no paused Media Session, and an interruption within 1 second of hiding or 150 ms of returning. Revocation of that signal, session interruption, route loss or playhead drift ends that hold. No automatic resume. Explicit provider unblock discards a suspended track first. Provider exit, revocation, unloading, pagehide and context closure detach the client; manual playback or queue restoration belongs to the client. Mute and barge-in do not close output.
 
 ## Position and seeking
 
 `SharedTrack.duration` and `position()` use seconds from decoded audio and the playback clock, not a wall timer or speaker latency estimate. Seek while playing by pausing the current source, then calling `play(offset, ...)` on that track with a finite offset in `[0, duration)`. Gain stays attached and late ends from replaced sources are ignored. While paused, store the new cue in the client; start only on resume. Let the client choose its end-of-track policy. Pi Audio never writes Media Session state.
-
-## Contracts
-
-`pi-audio/contract.web` exports v1 `AudioClients` and `AudioReady`. A client contributes only to the former. The latter reports a compatible Voice participant selection, not permission, active playback or audibility. Only Voice’s participant handle exposes the optional `attached()` lifetime signal, after client acceptance. Revocation aborts it synchronously; a pending gesture, rejected offer or stale handle has no signal. It identifies an attached output lease, not a playing track. Voice independently serves `badlogic.voice.output-participant` v1. No mandatory cross-plugin installs.
 
 ## Development
 
@@ -46,11 +41,11 @@ Use Node 26.15.1 with Bun on PATH. Run `npm ci --ignore-scripts`, `npm run check
 
 ## Headless mixer
 
-Generic clients use the same playback lanes as the finite-file adapter. `SharedTrack.gain?(level)` adds smoothed gain control. A custom build can approve up to four exact plugin identities via `playbackFacet`; do not derive permissions from client-supplied data.
+Generic clients use the same playback lanes as the finite-file adapter. `SharedTrack.gain?(level)` adds smoothed gain control.
 
 ### Generic PCM client
 
-Contribute to `PlaybackClients` from `pi-audio/mixer.web` on the page. `permission()` must return a stable AbortSignal only after explicit opt-in. Abort it synchronously on account, authority or intent loss. `ready(lease)` runs after a fresh visible, active user gesture, compatible Voice attach and a second grant check. `closed(lease)` ends only that client's generation. A client can also call `lease.revoke()`. A hidden or expired pending start does not attach. Added clients wait for a new gesture. Removing or replacing a contribution revokes the old lease. Do not register the same content with both APIs.
+Bind a `PlaybackClient` from `mixer.web.ts` through the client port. `permission()` must return a stable AbortSignal only after explicit opt-in. Abort it synchronously on account, authority or intent loss. `ready(lease)` runs after a fresh visible, active user gesture, provider attach and a second grant check. `closed(lease)` ends only that client's generation. A client can also call `lease.revoke()`. A hidden or expired pending start does not attach. Added clients wait for a new gesture. Removing or replacing a contribution revokes the old lease. Do not register the same content with both APIs.
 
 ```ts
 const point = lease.now();

@@ -1,11 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { createHost } from "@earendil-works/chord";
-import { BACKGROUND_CONTEXT as ctx, defineFacet, plugin } from "@earendil-works/pi-roam/v1";
-import { AudioClients, AudioReady } from "../contract.web.ts";
-import { PlaybackClients } from "../mixer.web.ts";
-import { createPlaybackParticipants, trustedClients } from "../participants.ts";
-import audio, { playbackFacet } from "../web.ts";
+import { createPlaybackParticipants } from "../participants.ts";
+import { route } from "../route.ts";
 
 function setup(t) {
 	const nav = {
@@ -93,69 +89,24 @@ function setup(t) {
 }
 const make = (l) => l.source([new Float32Array(4096)], 48000);
 
-test("actual Chord registry: empty default grants, duplicate and alias denied, two authorized clients + legacy Music coexist", async (t) => {
+test("approved PCM binding remains revocable independently of the output provider", (t) => {
 	const s = setup(t),
-		host = createHost({ readyTimeout: 2000 });
-	const participant = plugin("badlogic.voice").registry("output-participant", { version: 1 });
-	const voice = {
-		name: "badlogic.voice",
-		facet: defineFacet((h) =>
-			h.serve(participant, { compose: (rows) => rows.find((x) => x.plugin === "anulman.audio")?.value }),
-		),
-	};
-	let music;
-	const legacy = {
-		name: "anulman.music",
-		facet: defineFacet((_, self) =>
-			self.contribute(AudioClients, {
-				prepare: () => true,
-				ready: (l) => {
-					music = l;
-				},
-				closed() {},
-			}),
-		),
-	};
-	const peer = (name, value) => ({ name, facet: defineFacet((_, self) => self.contribute(PlaybackClients, value)) });
-	const peers = [peer("local.alpha", s.a), peer("local.beta", s.b), peer("local.alpha.copy", {})];
-	const load = (facet) => [{ name: "anulman.audio", facet }, voice, legacy, ...peers];
-	try {
-		await host.load(load(audio), ctx);
-		const clients = await host.registry(PlaybackClients, ctx);
-		assert.deepEqual(clients.value, []);
-		await host.reload(load(playbackFacet(["local.alpha", "local.beta"])), ctx);
-		assert.deepEqual(clients.value, [s.a, s.b]);
-		await host.registry(AudioReady, ctx);
-		const selected = await host.registry(participant, ctx);
-		await new Promise((r) => setImmediate(r));
-		const h = selected.value.begin();
-		assert(h);
-		h.attach(s.context);
-		assert(h.attached());
-		assert(music);
-		assert.equal(s.a.leases.length, 1);
-		assert.equal(s.b.leases.length, 1);
-		const a = make(s.a.leases[0]),
-			b = make(s.b.leases[0]);
-		s.a.grant.abort();
-		assert(!a.active && b.active && h.attached());
-		h.cancel();
-		assert(!b.active);
-		assert.equal(s.b.ends.length, 1);
-	} finally {
-		await host.close(ctx);
-	}
-	assert.deepEqual(
-		trustedClients(
-			[
-				{ plugin: "x", value: s.a },
-				{ plugin: "x", value: s.b },
-				{ plugin: "y", type: "alias", value: s.a },
-			],
-			["x", "y"],
-		),
-		[],
-	);
+		from = {},
+		to = {},
+		grant = new AbortController();
+	const pair = route(from, to, () => true);
+	const port = pair.provider.provider(from);
+	assert(!port.begin());
+	const signal = pair.client.pcm(to, s.a, grant.signal);
+	assert(signal && !signal.aborted);
+	const attempt = port.begin();
+	attempt.attach(s.context);
+	const lane = make(s.a.leases[0]);
+	assert(lane.active);
+	grant.abort();
+	assert(signal.aborted && !lane.active && !port.begin());
+	assert.equal(s.a.ends.length, 1);
+	pair.close();
 });
 
 test("opaque isolated leases, one-shot scheduled starts, ordered gain, stale cut and natural completion", (t) => {

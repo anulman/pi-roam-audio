@@ -85,7 +85,7 @@ export function followOutput(
 				return end("interrupted");
 		}
 		if (interrupted) {
-			// A playback preference alone doesn't establish that Voice owns this route.
+			// A playback preference alone doesn't establish that the provider owns this route.
 			try {
 				heldSession = session();
 				if (heldSession?.type === "playback") playback = mutedPlayback?.();

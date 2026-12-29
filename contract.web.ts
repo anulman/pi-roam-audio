@@ -1,3 +1,4 @@
+import type { PlaybackClient } from "./mixer.web.ts";
 import { audio } from "./plugin.ts";
 export type OutputLoss = "timeout" | "interrupted" | "drift" | "closed" | "ended" | "blocked";
 export interface SharedTrack {
@@ -28,6 +29,26 @@ export interface AudioClient {
 	ready(output: SharedOutput): void;
 	closed(output: SharedOutput): void;
 }
-export const AudioClients = audio.registry<AudioClient, AudioClient | undefined>("clients", { version: 1 });
-/** Compatible Voice hook selected on this page, not a claim that audio is playing. */
-export const AudioReady = audio.registry<boolean, boolean | undefined>("ready", { version: 1 });
+
+export interface OutputLease {
+	attach(context: AudioContext, mutedPlayback?: () => AbortSignal | undefined): void;
+	attached?(): AbortSignal | undefined;
+	beforeResume(explicit: boolean): boolean;
+	cancel(): void;
+}
+export interface Participant {
+	begin(): OutputLease | undefined;
+}
+export interface ProviderPort {
+	provider(key: object): Participant | undefined;
+}
+export interface ClientPort {
+	client(key: object, receiver: AudioClient, permission: AbortSignal): AbortSignal | undefined;
+	pcm(key: object, receiver: PlaybackClient, permission: AbortSignal): AbortSignal | undefined;
+}
+export const AudioProviders = audio.registry<object, object>("providers", { version: 1 });
+export const AudioClients = audio.registry<object, object>("clients", { version: 2 });
+export const providerInbox = (id: string) =>
+	audio.registry<ProviderPort | undefined, unknown>(`provider-inbox-${id}`, { version: 1 });
+export const clientInbox = (id: string) =>
+	audio.registry<ClientPort | undefined, unknown>(`client-inbox-${id}`, { version: 1 });

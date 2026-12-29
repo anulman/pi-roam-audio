@@ -390,7 +390,7 @@ for (const mode of [
 					"interrupted",
 			]);
 	});
-for (const reason of ["voice", "client", "dispose", "replace", "close", "pagehide"])
+for (const reason of ["provider", "client", "dispose", "replace", "close", "pagehide"])
 	test(`attached signal ends synchronously on ${reason}`, async (t) => {
 		const s = setup(t);
 		const h = s.c.begin();
@@ -415,7 +415,7 @@ for (const reason of ["voice", "client", "dispose", "replace", "close", "pagehid
 		s.state("interrupted");
 		assert.equal(h.attached(), signal);
 		assert(!signal.aborted);
-		if (reason === "voice") h.cancel();
+		if (reason === "provider") h.cancel();
 		if (reason === "client") s.output.revoke();
 		if (reason === "dispose") s.c.dispose();
 		if (reason === "replace") s.remove();
