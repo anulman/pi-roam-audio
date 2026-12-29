@@ -1,6 +1,7 @@
 import type { AudioClient, OutputLoss, SharedOutput, SharedTrack } from "./contract.web.ts";
 import { followOutput, sessionInterrupted, systemPaused } from "./hold.ts";
 import { playbackLane } from "./lane.ts";
+import { startRequests } from "./request.ts";
 
 function notify(fn: () => void) {
 	try {
@@ -16,6 +17,7 @@ export function offerOutput(
 	budget: { decoding: boolean },
 	done: () => void,
 	mutedPlayback?: () => AbortSignal | undefined,
+	current: () => boolean = () => true,
 ) {
 	const lifetime = new AbortController();
 	const { signal } = lifetime;
@@ -23,23 +25,30 @@ export function offerOutput(
 	let interrupt: ((reason: OutputLoss) => void) | undefined;
 	let watch: ReturnType<typeof followOutput> | undefined;
 	let epoch = 0;
+	const requests = startRequests(context, () => !signal.aborted && current(), mutedPlayback);
 	const ready = () =>
 		!signal.aborted && document.visibilityState === "visible" && context.state === "running" && !sessionInterrupted();
 	function lost(reason: OutputLoss) {
+		requests.cancel();
 		epoch++;
 		interrupt?.(reason);
 	}
 	function check(tap: boolean) {
-		if (context.state !== "running") epoch++;
+		if (context.state !== "running") {
+			requests.cancel();
+			epoch++;
+		}
 		if (watch) return watch.check(tap);
 		if (context.state !== "running") interrupt?.("interrupted");
 		return true;
 	}
 	function changed() {
+		requests.cancel();
 		if (context.state === "closed") revoke();
 		else check(false);
 	}
 	function visibility() {
+		requests.cancel();
 		if (document.visibilityState !== "visible") epoch++;
 		if (watch) watch.visibility();
 		else changed();
@@ -55,14 +64,14 @@ export function offerOutput(
 		done();
 		notify(() => client.closed(output));
 	}
-	async function decode(data: ArrayBuffer, signal: AbortSignal): Promise<SharedTrack> {
+	async function decode(data: ArrayBuffer, signal: AbortSignal, request?: object): Promise<SharedTrack> {
 		if (
-			!ready() ||
 			track ||
 			budget.decoding ||
 			signal.aborted ||
 			!data.byteLength ||
-			data.byteLength > 32 * 1024 * 1024
+			data.byteLength > 32 * 1024 * 1024 ||
+			(request === undefined ? !ready() : !requests.decode(signal, request))
 		)
 			throw Error("Unavailable");
 		const generation = epoch;
@@ -70,11 +79,15 @@ export function offerOutput(
 		let pcm: AudioBuffer | undefined;
 		try {
 			pcm = await context.decodeAudioData(data);
+		} catch (error) {
+			if (request !== undefined)
+				requests.failed(signal, request, error instanceof DOMException && error.name === "EncodingError");
+			throw error;
 		} finally {
 			budget.decoding = false;
 		}
 		if (
-			!ready() ||
+			(request === undefined ? !ready() : !requests.decoded(signal, request)) ||
 			epoch !== generation ||
 			signal.aborted ||
 			pcm.numberOfChannels > 2 ||
@@ -91,6 +104,7 @@ export function offerOutput(
 		let stopped: ((reason?: OutputLoss) => void) | undefined;
 		const position = () => Math.min(duration, offset + (playing ? Math.max(0, context.currentTime - start) : 0));
 		function pause() {
+			if (request !== undefined && track === handle) requests.cancel();
 			if (!playing) return;
 			watch?.clear();
 			watch = undefined;
@@ -118,17 +132,20 @@ export function offerOutput(
 			quiet(value) {
 				handle.gain?.(value ? 0.2 : 1);
 			},
-			play(at, ended, interrupted, holding) {
+			play(at, ended, interrupted, holding, permit) {
 				if (
 					track !== handle ||
 					playing ||
-					!ready() ||
 					signal.aborted ||
 					!Number.isFinite(at) ||
 					at < 0 ||
-					at >= duration
+					at >= duration ||
+					(request === undefined
+						? permit !== undefined || !ready()
+						: permit !== request || !requests.play(signal, request))
 				)
 					return false;
+				request = undefined;
 				offset = at;
 				start = context.currentTime;
 				stopped = interrupted;
@@ -167,6 +184,14 @@ export function offerOutput(
 		get epoch() {
 			return !signal.aborted && context.state === "running" ? epoch : -1;
 		},
+		requestStart(command: AbortSignal, primerPaused?: boolean) {
+			if (track || budget.decoding) {
+				requests.cancel();
+				return;
+			}
+			return requests.requestStart(command, primerPaused);
+		},
+		usePrepared: requests.usePrepared,
 		decode,
 		revoke,
 	});

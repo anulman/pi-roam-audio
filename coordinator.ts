@@ -92,7 +92,14 @@ export function createCoordinator(read: () => AudioClient | undefined) {
 						current !== attempt
 					)
 						return cancel();
-					lease = offerOutput(context, target, budget, cancel, mutedPlayback);
+					lease = offerOutput(
+						context,
+						target,
+						budget,
+						cancel,
+						mutedPlayback,
+						() => current === attempt && target === client(),
+					);
 					target.ready(lease.output);
 					if (current === attempt) attached = lease.signal;
 					cleanup = undefined;

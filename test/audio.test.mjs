@@ -140,7 +140,15 @@ test("no graph exposed, gain only, pause, resume, revoke once and reject stale c
 	const s = setup(t);
 	const h = s.start();
 	const o = s.output;
-	assert.deepEqual(Object.keys(o).sort(), ["available", "decode", "epoch", "revoke", "sampleRate"]);
+	assert.deepEqual(Object.keys(o).sort(), [
+		"available",
+		"decode",
+		"epoch",
+		"requestStart",
+		"revoke",
+		"sampleRate",
+		"usePrepared",
+	]);
 	const a = await s.decode();
 	await assert.rejects(s.decode());
 	assert(!a.play(NaN));
@@ -540,3 +548,144 @@ for (const mode of [
 				mode === "remove" ? "closed" : mode === "timeout" || mode === "drift" ? mode : "interrupted",
 			]);
 	});
+
+function hidden(t) {
+	const s = setup(t);
+	s.start();
+	s.visible(false);
+	const ctl = new AbortController();
+	const output = s.output;
+	return {
+		...s,
+		output,
+		ctl,
+		issue: (proof) => output.requestStart(ctl.signal, proof),
+		decodeToken: (token) => output.decode(new ArrayBuffer(1), ctl.signal, token),
+		prepared: (token) => output.usePrepared(ctl.signal, token),
+	};
+}
+test("hidden request is one play of its own decode, never a change to ordinary readiness", async (t) => {
+	const s = hidden(t);
+	assert(!s.output.available);
+	await assert.rejects(s.decode());
+	const token = s.issue();
+	assert(Object.isFrozen(token));
+	await assert.rejects(s.output.decode(new ArrayBuffer(1), new AbortController().signal, token));
+	const track = await s.decodeToken(token);
+	assert(!s.prepared(token));
+	assert(!token.finish());
+	const play = (permit) =>
+		track.play(
+			0,
+			() => {},
+			() => {},
+			undefined,
+			permit,
+		);
+	assert(!play());
+	assert(!play({ ...token }));
+	assert(play(token));
+	assert(!token.signal.aborted);
+	track.pause();
+	assert(!play(token));
+	assert(!play());
+	s.visible(true);
+	assert(play());
+	s.ctl.abort();
+	assert.deepEqual(s.log, ["tap", "ready", "start", "stop", "start", "stop"]);
+});
+for (const reason of ["hide", "replace", "suspend", "interrupt", "revoke", "permission", "timeout", "abort", "pause"])
+	test(`hidden ${reason} cancels both in-flight decode and late prepared completion`, async (t) => {
+		t.mock.timers.enable({ apis: ["Date", "setTimeout"] });
+		for (const html of [false, true]) {
+			const s = hidden(t);
+			const session = Object.assign(new EventTarget(), { type: "play-and-record", state: "active" });
+			s.nav.audioSession = session;
+			s.nav.mediaSession = { playbackState: "none" };
+			const token = s.issue();
+			const job = html ? s.prepared(token) : s.decodeToken(token);
+			if (html) assert(job);
+			switch (reason) {
+				case "hide":
+					s.visible(true);
+					s.visible(false);
+					break;
+				case "replace":
+					s.issue();
+					break;
+				case "suspend":
+					s.state("suspended");
+					s.state("running");
+					break;
+				case "interrupt":
+					session.state = "interrupted";
+					session.dispatchEvent(new Event("statechange"));
+					session.state = "active";
+					break;
+				case "revoke":
+					s.output.revoke();
+					break;
+				case "permission":
+					s.remove();
+					break;
+				case "timeout":
+					t.mock.timers.tick(10000);
+					break;
+				case "abort":
+					s.ctl.abort();
+					break;
+				case "pause":
+					s.nav.mediaSession.playbackState = "paused";
+					break;
+			}
+			if (html) assert(!token.finish());
+			else await assert.rejects(job);
+			assert(token.signal.aborted);
+			assert(!s.log.includes("start"));
+			s.c.dispose();
+		}
+	});
+test("prepared requires unspent authority; only EncodingError can change routes after decode", async (t) => {
+	const s = hidden(t);
+	for (const name of ["QuotaExceededError", "EncodingError"]) {
+		s.context.decodeAudioData = async () => {
+			throw new DOMException("test", name);
+		};
+		const token = s.issue();
+		await assert.rejects(s.decodeToken(token));
+		assert.equal(s.prepared(token), name === "EncodingError");
+		assert(!s.prepared(token));
+		assert.equal(token.finish(), name === "EncodingError");
+		assert(!token.finish());
+		assert.equal(token.signal.aborted, name !== "EncodingError");
+	}
+});
+test("stale paused needs affirmative primer evidence; fresh pause and inactive routes deny", async (t) => {
+	const s = hidden(t);
+	s.nav.mediaSession = { playbackState: "paused" };
+	assert(!s.issue());
+	const token = s.issue(true);
+	s.nav.mediaSession.playbackState = "playing";
+	const track = await s.decodeToken(token);
+	s.nav.mediaSession.playbackState = "paused";
+	assert(
+		!track.play(
+			0,
+			() => {},
+			() => {},
+			undefined,
+			token,
+		),
+	);
+	track.dispose();
+	for (const state of ["inactive", "interrupted", undefined]) {
+		s.nav.audioSession = { type: "play-and-record", state };
+		assert(!s.issue(true));
+	}
+	s.nav.audioSession = { type: "playback", state: "active" };
+	assert(!s.issue(true));
+	s.nav.audioSession = { type: "play-and-record" };
+	const prepared = s.issue(true);
+	assert(s.prepared(prepared));
+	assert(prepared.finish());
+});
