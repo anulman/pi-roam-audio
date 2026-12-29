@@ -17,6 +17,7 @@ export const diagnosticCodes = Object.freeze([
 	"audio.prepare.prime",
 	"audio.prepare.frame-miss",
 	"audio.driver.loading",
+	"audio.driver.wait-running",
 	"audio.driver.playing",
 	"audio.driver.paused",
 	"audio.driver.suspended",

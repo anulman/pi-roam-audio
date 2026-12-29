@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.8.0]
+
+Add an event-driven native playback driver with scoped streaming, seek and queue controls. Retain the player through temporary clock suspension without automatically restarting. Support direct foreground playback without an output provider. Keep the decoded and PCM bindings separate.
+
 ## [0.7.0]
 
 Route a primed, seekable audio element through the provider's existing output. Keep gain across browser transport actions and cut the route on interruption or revocation.

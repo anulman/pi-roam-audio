@@ -13,7 +13,8 @@ const stallMs = 12000;
 export class RangeBudget {
 	#credit = burst;
 	#last = 0;
-	#wake?: () => void;
+	#waiters = new Set<() => void>();
+	#tail = page;
 	#serial = Promise.resolve();
 	#file: MediaFile;
 	#size = 0;
@@ -36,33 +37,34 @@ export class RangeBudget {
 			? seekBurst
 			: Math.min(Math.max(burst, this.#credit), this.#credit + Math.max(0, position - this.#last) * rate);
 		this.#last = position;
-		this.#wake?.();
+		for (const wake of this.#waiters) wake();
 	}
-	read(at: number, n: number, signal: AbortSignal) {
+	async read(at: number, n: number, signal: AbortSignal) {
+		signal.throwIfAborted();
+		if (!Number.isSafeInteger(at) || !Number.isSafeInteger(n) || at < 0 || n <= 0 || n > page || at + n > this.#size)
+			throw Error("Invalid media range");
+		// AVFoundation probes the end of WAV files before playback can return any credit.
+		// A waiting prefetch must not hold the provider queue ahead of that probe.
+		while (this.#credit < n) {
+			if (at + n === this.#size && this.#tail >= n) {
+				this.#tail -= n;
+				this.#credit += n;
+				break;
+			}
+			await new Promise<void>((ok) => {
+				const wake = () => {
+					signal.removeEventListener("abort", wake);
+					this.#waiters.delete(wake);
+					ok();
+				};
+				this.#waiters.add(wake);
+				signal.addEventListener("abort", wake, { once: true });
+			});
+			signal.throwIfAborted();
+		}
+		this.#credit -= n;
 		const read = this.#serial.then(async () => {
 			signal.throwIfAborted();
-			if (
-				!Number.isSafeInteger(at) ||
-				!Number.isSafeInteger(n) ||
-				at < 0 ||
-				n <= 0 ||
-				n > page ||
-				at + n > this.#size
-			)
-				throw Error("Invalid media range");
-			while (this.#credit < n) {
-				await new Promise<void>((ok) => {
-					const wake = () => {
-						signal.removeEventListener("abort", wake);
-						this.#wake = undefined;
-						ok();
-					};
-					this.#wake = wake;
-					signal.addEventListener("abort", wake, { once: true });
-				});
-				signal.throwIfAborted();
-			}
-			this.#credit -= n;
 			const bytes = await this.#file.read(at, n, signal);
 			signal.throwIfAborted();
 			if (bytes.byteLength !== n) throw Error("Short media range");

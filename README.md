@@ -1,19 +1,19 @@
 # Pi Roam Audio
 
-A page-local playback mixer for Pi Roam 1.12. A provider can lend its existing playback output to a compatible client. Audio has no microphone access, track library, playback controls or hard dependency on either role. It does not create a new audio context.
+A page-local playback driver for Pi Roam 1.12. Audio runs the player, native media actions, seeks, gain and stream transport. A content plugin supplies the queue and authorized bytes. A separate adapter can lend its existing playback output. Audio never starts a microphone, creates an AudioContext or stores a library.
 
 ## Install
 
-1. Check that both adapters support the same **exact Audio commit**. In **Plugins → Add plugin**, enter `https://github.com/anulman/pi-roam-audio@` followed by that full 40-character commit. Alternatively, set `AUDIO_SHA` and run:
+1. Check that the content plugin and any optional output adapter support the same **exact Audio commit**. In **Plugins → Add plugin**, enter `https://github.com/anulman/pi-roam-audio@` followed by that full 40-character commit. Alternatively, set `AUDIO_SHA` and run:
 
 ```sh
 pi-roam plugin install "https://github.com/anulman/pi-roam-audio@${AUDIO_SHA:?Set AUDIO_SHA first}"
 ```
 
 2. Install each adapter from its own pinned HTTPS GitHub URL with `@` and a full commit. Apply changes and reload the page. A branch, tag, local folder or matching manifest name is not sufficient.
-3. Start the provider with a trusted foreground gesture. Audio has no settings or controls. Installing the plugins does not start playback, give access to a library or change any client preferences. Keep using the client’s own playback controls. Disconnecting or disabling an adapter ends the route.
+3. Use Play in the content plugin. To share a compatible output, start that output with a trusted foreground gesture **before** playing. Audio has no separate settings or toolbar. Installing the plugins does not start playback, give access to a library or change any client preferences. Keep using the client’s own playback controls. Disconnecting or disabling an adapter ends the route.
 
-This distribution trusts the administrator’s installation of reviewed, exact commits under `https://github.com/anulman/pi-roam-*`. Verify the release hashes before installing: the manager reports the source and installed revision, not a signed attestation of authorship. Audio checks the current, admitted, pinned Git artifacts of itself and both adapters. It declines ambiguous registrations, other namespaces, pending changes and incompatible pins. Older adapters do not opt in to this protocol. Audio does not read, migrate or write old browser grants.
+This distribution trusts the administrator’s installation of reviewed, exact commits under `https://github.com/anulman/pi-roam-*`. Verify the release hashes before installing: the manager reports the source and installed revision, not a signed attestation of authorship. Audio checks the current, admitted, pinned Git artifacts of itself and the registered adapters. It declines ambiguous registrations, other namespaces, pending changes and incompatible pins. Older adapters do not opt in to this protocol. Audio does not read, migrate or write old browser grants.
 
 These checks isolate cooperative plugins at the API boundary; they are not a sandbox against arbitrary JavaScript sharing the page. Only matching Git coordinates are sent to signed-in people. No media goes through the server.
 
@@ -21,12 +21,26 @@ These checks isolate cooperative plugins at the API boundary; they are not a san
 
 `contract.web.ts` defines the public structural types. An adapter may declare these locally so Audio remains optional. Both roles must independently verify Audio’s exact HTTPS commit and manager identity, including on reconnect. Audio pins neither role in its code.
 
-- Use `plugin("anulman.audio")` for the following registries. Contribute a fresh, untyped per-facet marker: `Object.freeze({audio})` to `providers` v1 or `Object.freeze({audio, provider: Object.freeze({id, url, commit})})` to `clients` v2. Here `audio` is this release’s exact commit, and the client independently verifies and pins the provider’s manager repository key, HTTPS URL and full commit. Do not contribute callbacks, a context or media. The composed registration table is opaque. A duplicate offer is ineligible.
-- Serve your own `provider-inbox-<repository>` v1 or `client-inbox-<repository>` v1, using your exact Pi Roam Git repository key. Only accept a single v1 contribution from the verified Audio repository with object type `anulman.audio.routes`. Keep its endpoint private, for example by returning an opaque token from `compose` and indexing a facet-local `WeakMap` by that token. Never publish the endpoint through a registry value. With no verified endpoint, continue standalone.
-- Audio declares the per-role routes when its local object opens. The mixer supports separate decoded and PCM clients. This distribution enables just one unambiguous provider and one client at a time. An undefined port means no authorization. The provider calls `port.provider(marker)` to get a stable participant for the current generation only. A client calls `port.client(marker, receiver, permissionSignal)` for decoded files or `port.pcm(marker, receiver, permissionSignal)` for PCM. A successful binding returns an `AbortSignal`, not a playback lease. Abort the permission signal on teardown. Do not reuse retired ports or registrations.
+- Use `plugin("anulman.audio")` for the following registries. Contribute a fresh, untyped per-facet marker: `Object.freeze({audio})` to `providers` v1 or `Object.freeze({audio, provider: Object.freeze({id, url, commit})})` to `clients` v2. Here `audio` is this release’s exact commit, and the client pins the optional provider’s manager repository key, HTTPS URL and full commit; Audio checks it against current manager sources before enabling a shared output. Do not contribute callbacks, a context or media. The composed registration table is opaque. A duplicate offer is ineligible.
+- Serve your own `provider-inbox-<repository>` v1 or `client-inbox-<repository>` v1, using your exact Pi Roam Git repository key. Only accept a single v1 contribution from the verified Audio repository with object type `anulman.audio.routes`. Keep its endpoint private, for example by returning an opaque token from `compose` and indexing a facet-local `WeakMap` by that token. Never publish the endpoint through a registry value. An unverified endpoint grants no playback rights. Never downgrade a denial into a second automatic player.
+- Audio declares the per-role routes when its local object opens. The mixer supports separate decoded and PCM clients. This distribution enables at most one unambiguous provider and one client at a time. An undefined port means no authorization. The provider calls `port.provider(marker)` to get a stable participant for the current generation only. A client calls `port.client(marker, receiver, permissionSignal)` for decoded files or `port.pcm(marker, receiver, permissionSignal)` for PCM. A successful binding returns an `AbortSignal`, not a playback lease. Abort the permission signal on teardown. Do not reuse retired ports or registrations.
 - Call `participant.begin()` synchronously during a trusted, visible user gesture. The provider alone owns output policy. On success call `attach(playbackContext, optionalAuthority)` once, check `beforeResume(explicit)` as applicable and `cancel()` on exit. `attached?.()` reports a live accepted decoded output, not audibility. Clients receive revocable operations, never the provider’s context, native nodes or capture streams.
 
-## Playback lifecycle
+## Native driver
+
+The types are in `driver-contract.ts`. Bind once with `port.driver(marker, permission.signal)`. This binding excludes other playback clients. Subscribe to `change` for the full immutable snapshot, or to named events such as `sourcechange`, `play`, `pause`, `suspend`, `seeking`, `seeked`, `ended`, `stop` and `error`. A true result from `dispatch` means accepted, not audible. The `play` event follows the native play promise. The OS may withhold actions even when it shows metadata.
+
+- Send `configure` with explicit shared, lock, duck and current quiet policy. During shared playback `gain` reports the applied target, not measured loudness. `prepared` means a running shared route. Without such a route, manual foreground Play uses the native player directly, with no speech gain. Starting an output later does not reroute a live direct player.
+- `play` takes a selection with an opaque occurrence ID per item and optional offset in seconds. Refresh adjacent entries synchronously using `queue` on occurrence change. No audio is fetched for a neighbor until selected. Use `pause`, `play`, `seek`, `previous`, `next` and `stop` to control it. Abort permission on teardown. No other plugin receives an element, graph or media-session handle.
+- Each item provides its MIME type and byte length (or size zero plus a lazy `length(signal)`). `read(offset, count, signal)` returns exactly that many bytes in a **disposable** `Uint8Array`. Full buffers transfer ownership; the sender must not reuse them. Partial views are copied to avoid transferring adjacent data. Honor cancellation. Keep credentials and URLs inside the reader, not metadata or IDs.
+- This requires a secure page with service workers and Web Locks. A same-origin child owns the media element. A worker scoped to the plugin stream path requests byte ranges through dedicated message ports. Reads serialize with at most 256 KiB per pull, 2 MiB of initial credit, a one-page tail probe and up to 8 MiB on seek. Browser buffering and buffering inside a content plugin are separate. Neither a URL credential nor an audio upload to Pi is needed.
+- A suspended shared clock pauses the player but preserves its route, occurrence, position and owned controls. Running alone does not restart playback. A delivered Play on the same owned session can precede or follow the clock's return. Further pause, stop, authority loss, route change or visibility change cancels a pending native Play. Interruptions, context closure and provider exit retire the shared output. There is no forced wake, hidden graph creation or automatic retry.
+
+## Lower-level mixer bindings
+
+The following APIs are alternatives, not a fallback chain. Their callers own their transport. They do not apply to `port.driver`.
+
+### Decoded playback lifecycle
 
 During a visible trusted start, the coordinator checks the client's opt-in token and lets it prepare synchronously. The provider offers its playback output when ready. A hidden page, cancellation, changed token or ten-second wait invalidates pending preparation. A live lease exposes one decoded track or native route at a time, not the context or its nodes. No media or IDs enter the registry. The client revokes on identity, permission or library changes and preflights encoded bytes before decoding. The coordinator checks a 32 MiB encoded limit, one decode in flight and 64 MiB stereo-or-mono decoded limit. This is not a memory sandbox: browser decoding precedes the decoded limit.
 
@@ -66,7 +80,7 @@ Track controls are start, position, pause, 20% ducking and disposal. A brief vis
 
 ## Position and seeking
 
-`SharedTrack.duration` and `position()` use seconds from decoded audio and the playback clock, not a wall timer or speaker latency estimate. Seek while playing by pausing the current source, then calling `play(offset, ...)` on that track with a finite offset in `[0, duration)`. Gain stays attached and late ends from replaced sources are ignored. While paused, store the new cue in the client; start only on resume. Let the client choose its end-of-track policy. Pi Audio never writes Media Session state.
+`SharedTrack.duration` and `position()` use seconds from decoded audio and the playback clock, not a wall timer or speaker latency estimate. Seek while playing by pausing the current source, then calling `play(offset, ...)` on that track with a finite offset in `[0, duration)`. Gain stays attached and late ends from replaced sources are ignored. While paused, store the new cue in the client; start only on resume. Let the client choose its end-of-track policy. The lower-level mixer does not publish Media Session metadata.
 
 ## Development
 

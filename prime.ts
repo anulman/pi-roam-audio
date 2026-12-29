@@ -40,7 +40,7 @@ export class PreparedAudio {
 	}
 
 	#timer?: ReturnType<typeof setTimeout>;
-	constructor(audio = new Audio(), ready?: () => void) {
+	constructor(audio: HTMLAudioElement, ready: () => void, failed: () => void) {
 		this.#audio = audio;
 		const trace = captureDiagnostics();
 		try {
@@ -48,6 +48,7 @@ export class PreparedAudio {
 			this.#timer = setTimeout(() => {
 				trace("audio.prepare.abort.timeout");
 				this.dispose();
+				failed();
 			}, 1500);
 			void audio
 				.play()
@@ -69,14 +70,16 @@ export class PreparedAudio {
 					this.#release();
 					this.#ready = true;
 					trace("audio.prepare.prime");
-					ready?.();
+					ready();
 				})
 				.catch(() => {
 					trace("audio.prepare.abort.denied");
 					this.dispose();
+					failed();
 				});
 		} catch {
 			this.dispose();
+			failed();
 			trace("audio.prepare.abort.failed");
 		}
 	}

@@ -51,7 +51,7 @@ export class NativeControls {
 		const claim = this.#claim;
 		return !!claim && claim.snapshot.key === key && owns(claim);
 	}
-	update(snapshot: Snapshot | undefined, action: Action, view: typeof globalThis = globalThis) {
+	update(snapshot: Snapshot | undefined, action: Action, view: typeof globalThis = globalThis, transfer = false) {
 		let claim = this.#claim;
 		if (claim && (!snapshot || claim.view !== view || claim.snapshot.key !== snapshot.key || !owns(claim))) {
 			this.dispose();
@@ -59,7 +59,7 @@ export class NativeControls {
 		}
 		if (!snapshot) return;
 		if (!claim) {
-			if (!snapshot.playing) return;
+			if (!snapshot.playing && !transfer) return;
 			try {
 				const session = view.navigator?.mediaSession;
 				// WebKit changes playbackState even for a brief HTML media preparation.
@@ -96,7 +96,7 @@ export class NativeControls {
 			if (!seekable && claim.handlers.has(type)) this.#unbind(claim, type);
 		}
 		try {
-			if (seekable && snapshot.playing) {
+			if (seekable) {
 				const { duration, position } = snapshot;
 				claim.session.setPositionState({
 					duration,
@@ -131,7 +131,9 @@ export class NativeControls {
 		try {
 			claim.session.setActionHandler(type, handler);
 			claim.handlers.set(type, handler);
-		} catch {}
+		} catch {
+			diag("audio.controls.unsupported");
+		}
 	}
 	#unbind(claim: Claim, type: MediaSessionAction) {
 		try {

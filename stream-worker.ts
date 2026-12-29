@@ -43,10 +43,12 @@ export function serve(scope: WorkerScope) {
 		function stop() {
 			if (closed) return;
 			closed = true;
+			request.signal.removeEventListener("abort", stop);
 			cancel?.();
 			port1.postMessage(null);
 			port1.close();
 		}
+		port1.onmessageerror = stop;
 		request.signal.addEventListener("abort", stop, { once: true });
 		function reply(ms?: number) {
 			return new Promise<unknown>((resolve, reject) => {
@@ -58,6 +60,7 @@ export function serve(scope: WorkerScope) {
 				};
 				port1.onmessage = (e) => {
 					clearTimeout(timer);
+					port1.onmessage = stop;
 					cancel = undefined;
 					resolve(e.data);
 				};

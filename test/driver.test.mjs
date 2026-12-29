@@ -1,0 +1,181 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { playing, setup } from "./driver-fixture.mjs";
+
+for (const first of ["action", "context"])
+	test(`native soft suspension retains position and controls; explicit Play first or second (${first})`, async () => {
+		const f = setup();
+		const lease = await playing(f);
+		const title = f.media.metadata;
+		const handler = f.handlers.get("play");
+		assert.equal(title.title, "A");
+		assert.equal(f.media.position.position, 34);
+		f.transition("suspended");
+		assert.equal(f.client.snapshot().phase, "suspended");
+		assert.equal(f.el.paused, true);
+		assert.equal(f.media.metadata, title);
+		assert.equal(f.media.position.position, 34);
+		assert.equal(f.handlers.get("play"), handler);
+		if (first === "action") f.action("play");
+		assert.equal(f.el.paused, true);
+		f.transition("running");
+		if (first === "context") {
+			assert.equal(f.el.paused, true);
+			f.action("play");
+		}
+		await Promise.resolve();
+		assert.equal(f.client.snapshot().phase, "playing");
+		assert.equal(f.el.currentTime, 34);
+		assert.deepEqual(f.log, ["gesture", "attach", "open", "play", "play"]);
+		lease.cancel();
+		assert.equal(f.handlers.size, 0);
+		assert.equal(f.media.metadata, null);
+		assert.equal(f.el.paused, true);
+	});
+for (const reason of [
+	"pause",
+	"stop",
+	"interrupt",
+	"revoke",
+	"close",
+	"foreign",
+	"visibility",
+	"exit",
+	"share-off",
+	"lock-off",
+	"change-source",
+])
+	test(`no stale Play after ${reason}`, async () => {
+		const f = setup();
+		const lease = await playing(f);
+		f.transition("suspended");
+		f.action("play");
+		if (reason === "interrupt") f.transition("interrupted", f.session);
+		if (reason === "revoke") f.grant.abort();
+		if (reason === "exit") f.frame.dispose();
+		if (reason === "close") lease.cancel();
+		if (reason === "foreign") f.media.metadata = {};
+		if (reason === "visibility") f.visibility("visible");
+		if (reason === "share-off") f.client.dispatch({ ...f.settings, shared: false });
+		if (reason === "lock-off") f.client.dispatch({ ...f.settings, lock: false });
+		if (reason === "pause" || reason === "stop") f.action(reason);
+		if (reason === "change-source") f.action("nexttrack");
+		f.transition("running");
+		await Promise.resolve();
+		assert.equal(f.el.paused, true);
+		assert.equal(f.log.filter((x) => x === "play").length, 1);
+		f.grant.abort();
+	});
+
+test("queued actions, explicit offsets, natural successor and same gain across sources", async () => {
+	const f = setup();
+	await playing(f);
+	f.action("seekto", { seekTime: 91 });
+	assert.equal(f.el.currentTime, 91);
+	f.action("seekbackward", { seekOffset: 10 });
+	assert.equal(f.el.currentTime, 81);
+	f.action("pause");
+	f.action("nexttrack");
+	assert.equal(f.el.paused, true);
+	assert.equal(f.media.metadata.title, "B");
+	f.action("play");
+	await Promise.resolve();
+	assert.equal(f.el.src, "https://example.test/B");
+	f.action("previoustrack");
+	await Promise.resolve();
+	assert.equal(f.media.metadata.title, "A");
+	f.client.dispatch({ ...f.settings, quiet: true });
+	f.el.ended = true;
+	f.el.dispatchEvent(new Event("ended"));
+	await Promise.resolve();
+	assert.equal(f.media.metadata.title, "B");
+	f.client.dispatch(f.settings);
+	assert.deepEqual(f.levels, [1, 0.2, 1]);
+	assert.equal(f.log.filter((x) => x === "attach").length, 1);
+	f.grant.abort();
+});
+test("direct element gesture with no voice and fresh shared binding after stop", async () => {
+	const f = setup();
+	await Promise.resolve();
+	assert.equal(f.play(), true);
+	await Promise.resolve();
+	assert.equal(f.client.snapshot().phase, "playing");
+	assert.deepEqual(f.log, ["open", "play"]);
+	f.client.dispatch({ type: "stop" });
+	await playing(f);
+	assert.deepEqual(f.log, ["open", "play", "cancel", "gesture", "attach", "open", "play"]);
+	f.grant.abort();
+});
+test("late play completion cannot override pause", async () => {
+	const f = setup();
+	const granted = f.begin();
+	granted.attach(f.ctx);
+	await Promise.resolve();
+	const deferred = Promise.withResolvers();
+	f.el.block = deferred.promise;
+	f.play();
+	f.client.dispatch({ type: "pause" });
+	deferred.resolve();
+	await new Promise((r) => setImmediate(r));
+	assert.equal(f.el.paused, true);
+	assert.equal(f.client.snapshot().phase, "paused");
+	f.grant.abort();
+});
+
+test("ordered notifications have immutable snapshots, no context or source and cancel with subscription", async () => {
+	const f = setup();
+	const events = [];
+	const sub = new AbortController();
+	for (const name of [
+		"ready",
+		"sourcechange",
+		"play",
+		"pause",
+		"resume",
+		"seeking",
+		"seeked",
+		"suspend",
+		"ended",
+		"stop",
+	]) {
+		f.client.addEventListener(name, (e) => events.push([e.type, e.detail]), { signal: sub.signal });
+	}
+	await playing(f);
+	f.action("pause");
+	f.action("play");
+	await Promise.resolve();
+	f.el.currentTime = 50;
+	f.el.dispatchEvent(new Event("seeking"));
+	f.el.dispatchEvent(new Event("seeked"));
+	f.el.ended = true;
+	f.el.dispatchEvent(new Event("ended"));
+	await Promise.resolve();
+	f.transition("suspended");
+	f.client.dispatch({ type: "stop" });
+	sub.abort();
+	f.grant.abort();
+	assert.deepEqual(
+		events.map(([name]) => name),
+		[
+			"ready",
+			"sourcechange",
+			"play",
+			"pause",
+			"play",
+			"seeking",
+			"seeked",
+			"ended",
+			"sourcechange",
+			"play",
+			"suspend",
+			"stop",
+		],
+	);
+	for (const [, snapshot] of events) {
+		assert.equal(Object.isFrozen(snapshot), true);
+		assert.equal(
+			Object.values(snapshot).every((v) => typeof v !== "object" && typeof v !== "function"),
+			true,
+		);
+	}
+});
