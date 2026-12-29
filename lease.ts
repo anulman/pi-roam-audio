@@ -7,6 +7,7 @@ import type {
 	SharedTrack,
 	StartRequest,
 } from "./contract.web.ts";
+import { captureDiagnostics, diag } from "./diagnostics.ts";
 import { followOutput, sessionInterrupted, systemPaused } from "./hold.ts";
 import { playbackLane } from "./lane.ts";
 import { session, startRequests } from "./request.ts";
@@ -50,6 +51,19 @@ export function offerOutput(
 ) {
 	const lifetime = new AbortController();
 	const { signal } = lifetime;
+	const trace = captureDiagnostics();
+	trace("audio.attach");
+	const contextState = () =>
+		diag(
+			context.state === "running"
+				? "audio.lease.running"
+				: context.state === "closed"
+					? "audio.lease.closed"
+					: String(context.state) === "interrupted"
+						? "audio.lease.interrupted"
+						: "audio.lease.suspended",
+		);
+	contextState();
 	let nativeRoute: NativeRoute | undefined;
 	let nativeView: Window | undefined;
 	let track: SharedTrack | undefined;
@@ -58,7 +72,13 @@ export function offerOutput(
 	let epoch = 0;
 	let settleStartup: (value: number) => void;
 	const startupEpoch = new Promise<number>((resolve) => {
-		settleStartup = resolve;
+		let first = true;
+		settleStartup = (value) => {
+			if (!first) return;
+			first = false;
+			trace(value < 0 ? "audio.abort-startup" : "audio.first-running");
+			resolve(value);
+		};
 	});
 	let preparing: AbortController | undefined;
 	let pending: Switch | undefined;
@@ -79,6 +99,7 @@ export function offerOutput(
 		else if (context.state === "running") settleStartup(epoch);
 	}
 	function lost(reason: OutputLoss) {
+		diag("audio.track-loss");
 		requests.cancel();
 		epoch++;
 		interrupt?.(reason);
@@ -91,29 +112,34 @@ export function offerOutput(
 			clearRemote?.();
 			requests.cancel();
 			epoch++;
+			diag("audio.lease.epoch-loss");
 		}
 		if (watch) return watch.check(tap);
 		if (context.state !== "running") interrupt?.("interrupted");
 		return true;
 	}
 	function changed() {
+		contextState();
 		requests.cancel();
 		if (context.state === "closed") revoke();
 		else check(false);
 	}
 	function visibility() {
+		diag(document.visibilityState === "visible" ? "audio.hide.return" : "audio.hide");
 		observe?.();
 		preparing?.abort();
 		requests.cancel();
 		if (document.visibilityState !== "visible") {
 			settleStartup(-1);
 			epoch++;
+			diag("audio.lease.epoch-hide");
 		}
 		if (watch) watch.visibility();
 		else changed();
 	}
 	function revoke() {
 		if (signal.aborted) return;
+		diag("audio.revoke");
 		lifetime.abort();
 		settleStartup(-1);
 		nativeRoute?.dispose();
@@ -127,7 +153,10 @@ export function offerOutput(
 		notify(() => client.closed(output));
 	}
 	function native(element: HTMLAudioElement): NativeRoute | undefined {
-		if (nativeRoute || track || budget.decoding || !ready() || !current()) return;
+		if (nativeRoute || track || budget.decoding || !ready() || !current()) {
+			trace("audio.native-denied.busy");
+			return;
+		}
 		const owner = element.ownerDocument;
 		const view = owner?.defaultView;
 		if (
@@ -141,8 +170,10 @@ export function offerOutput(
 			element.networkState !== 0 ||
 			element.querySelector("source") ||
 			element.autoplay
-		)
+		) {
+			trace("audio.native-denied.element");
 			return;
+		}
 		const lifetime = new AbortController();
 		let source: MediaElementAudioSourceNode | undefined;
 		let node: GainNode | undefined;
@@ -152,6 +183,7 @@ export function offerOutput(
 			notify(() => source?.disconnect());
 			notify(() => node?.disconnect());
 			if (nativeRoute === route) {
+				diag("audio.native-cut");
 				nativeRoute = undefined;
 				nativeView = undefined;
 				requests.cancel();
@@ -169,6 +201,7 @@ export function offerOutput(
 				}
 				try {
 					node.gain.setTargetAtTime(value, context.currentTime, value < 1 ? 0.012 : 0.085);
+					diag(value < 1 ? "audio.duck" : "audio.rise");
 					return true;
 				} catch {
 					dispose();
@@ -190,10 +223,12 @@ export function offerOutput(
 				},
 				options,
 			);
+			trace("audio.bind-native");
 			nativeRoute = route;
 			nativeView = view;
 			return route;
 		} catch {
+			trace("audio.native-denied.graph");
 			dispose();
 			return;
 		}
@@ -556,11 +591,17 @@ export function offerOutput(
 				requests.cancel();
 				return;
 			}
-			return requests.requestStart(command, primerPaused, nativeView);
+			const start = requests.requestStart(command, primerPaused, nativeView);
+			diag(start ? "audio.request-start" : "audio.request-start.denied");
+			return start;
 		},
 		requestSwitch: (active: SharedTrack, command: AbortSignal, ended?: boolean | "resume") =>
 			requestSwitch?.(active, command, ended),
-		usePrepared: (command: AbortSignal, token: object) => !pending && requests.prepared(command, token),
+		usePrepared(command: AbortSignal, token: object) {
+			const ok = !pending && requests.prepared(command, token);
+			diag(ok ? "audio.use-prepared" : "audio.use-prepared.denied");
+			return ok;
+		},
 		native,
 		stream,
 		decode,

@@ -1,0 +1,59 @@
+export const diagnosticCodes = Object.freeze([
+	"audio.abort-startup",
+	"audio.attach",
+	"audio.first-running",
+	"audio.bind-native",
+	"audio.duck",
+	"audio.hide",
+	"audio.hide.return",
+	"audio.lease.closed",
+	"audio.lease.epoch-hide",
+	"audio.lease.epoch-loss",
+	"audio.lease.interrupted",
+	"audio.lease.running",
+	"audio.lease.suspended",
+	"audio.native-cut",
+	"audio.native-denied.busy",
+	"audio.native-denied.element",
+	"audio.native-denied.graph",
+	"audio.request-start",
+	"audio.request-start.denied",
+	"audio.revoke",
+	"audio.rise",
+	"audio.track-loss",
+	"audio.use-prepared",
+	"audio.use-prepared.denied",
+] as const);
+type Code = (typeof diagnosticCodes)[number];
+const known = new Set<string>(diagnosticCodes);
+export function isDiagnosticCode(value: unknown): value is Code {
+	return typeof value === "string" && known.has(value);
+}
+type Sink = (code: Code) => void;
+let active: { sink: Sink; signal: AbortSignal } | undefined;
+export function bindDiagnosticSink(sink: Sink, signal: AbortSignal) {
+	if (active || signal.aborted) return false;
+	const subscription = { sink, signal };
+	signal.addEventListener(
+		"abort",
+		() => {
+			if (active === subscription) active = undefined;
+		},
+		{ once: true },
+	);
+	active = subscription;
+	return true;
+}
+function deliver(subscription: typeof active, code: Code) {
+	if (!subscription || active !== subscription || subscription.signal.aborted || !isDiagnosticCode(code)) return;
+	try {
+		subscription.sink(code);
+	} catch {}
+}
+export function diag(code: Code) {
+	deliver(active, code);
+}
+export function captureDiagnostics(): Sink {
+	const subscription = active;
+	return (code) => deliver(subscription, code);
+}

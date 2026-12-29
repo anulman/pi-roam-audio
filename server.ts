@@ -1,3 +1,4 @@
+import {declare} from "./debug-server.ts";
 import { allow, constant, defineFacet, deny } from "@earendil-works/pi-roam/v1";
 import { ServerRuntime, type SourcesListing } from "@earendil-works/pi-roam/v1/server";
 import { distributionURL } from "./distribution.ts";
@@ -31,7 +32,8 @@ export function eligible(list: SourcesListing, ids: readonly string[]): Source[]
 	}
 	return result;
 }
-export default defineFacet((host) => {
+export default defineFacet((host, self) => {
+	declare(host,self);
 	host.serve(
 		Sources,
 		({ ids }, _principal, _admission, self) => {
