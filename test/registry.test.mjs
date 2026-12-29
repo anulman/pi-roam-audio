@@ -41,8 +41,15 @@ test("only manager-approved exact current HTTPS commit pins are candidates", () 
 	const sources = (...rows) => eligible({ kind: "ready", sources: rows }, [client]);
 	assert.deepEqual(sources(row), [{ id: client, url: running.url, commit: running.commit }]);
 	assert.deepEqual(sources(row, row), []);
-	const source = { ...row, repository: provider, boundary: [{ plugin: "example.adapter" }] };
+	const source = { ...row, repository: provider, boundary: [] };
+	const found = {
+		plugin: provider,
+		origin: "installed",
+		manifest: { name: "example.adapter" },
+		verdict: { kind: "chosen" },
+	};
 	const off = {
+		discovery: { plugins: [found] },
 		applied: { kinds: { web: [] } },
 		owed: { plugins: {}, repositories: [] },
 		projection: [{ plugin: "example.adapter", switch: { kind: "free", on: false, from: "app" } }],
@@ -52,6 +59,9 @@ test("only manager-approved exact current HTTPS commit pins are candidates", () 
 	assert.deepEqual(check({}), sources(row));
 	assert.deepEqual(check({}, { ...source, pending: { kind: "remove" } }), []);
 	for (const changes of [
+		{ discovery: { plugins: [] } },
+		{ discovery: { plugins: [{ ...found, verdict: { kind: "refused" } }] } },
+		{ discovery: { plugins: [{ ...found, plugin: other }] } },
 		{ projection: [] },
 		{ projection: [{ plugin: "example.adapter", switch: { kind: "free", on: true } }] },
 		{ applied: { kinds: { web: [{ plugin: provider }] } } },
