@@ -147,6 +147,7 @@ test("no graph exposed, gain only, pause, resume, revoke once and reject stale c
 		"requestStart",
 		"revoke",
 		"sampleRate",
+		"stream",
 		"usePrepared",
 	]);
 	const a = await s.decode();

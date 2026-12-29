@@ -21,6 +21,12 @@ export interface StartRequest {
 	/** Complete a prepared-element start only after its play promise resolves. */
 	finish(): boolean;
 }
+export interface PcmStream {
+	readonly sampleRate: number;
+	readonly channels: 1 | 2;
+	readonly frames: number;
+	read(firstFrame: number, frameCount: number, signal: AbortSignal): Promise<readonly Float32Array[]>;
+}
 export interface SharedOutput {
 	readonly epoch: number;
 	readonly available: boolean;
@@ -29,6 +35,7 @@ export interface SharedOutput {
 	/** One explicit command on the current hidden route, never restoration or succession. */
 	requestStart?(signal: AbortSignal, primerPaused?: boolean): StartRequest | undefined;
 	usePrepared?(signal: AbortSignal, request: object): boolean;
+	stream?(source: PcmStream, signal: AbortSignal, request?: object, offsetSeconds?: number): Promise<SharedTrack>;
 	decode(data: ArrayBuffer, signal: AbortSignal, request?: object): Promise<SharedTrack>;
 }
 export interface AudioClient {

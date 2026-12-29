@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.5.0]
+
+Stream long tracks from a client PCM reader through the existing shared output. Bound queued audio and in-flight reads, keep one gain across chunk boundaries, and cancel obsolete pulls on pause, seek or revocation. Existing whole-buffer and scheduled PCM limits are unchanged.
+
 ## [0.4.0]
 
 Use reviewed distribution pins and mutual version checks instead of browser setup. Remove Audio settings. Require the new registration markers and keep playback permissions with the client.
