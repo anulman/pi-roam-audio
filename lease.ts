@@ -56,6 +56,10 @@ export function offerOutput(
 	let interrupt: ((reason: OutputLoss) => void) | undefined;
 	let watch: ReturnType<typeof followOutput> | undefined;
 	let epoch = 0;
+	let settleStartup: (value: number) => void;
+	const startupEpoch = new Promise<number>((resolve) => {
+		settleStartup = resolve;
+	});
 	let preparing: AbortController | undefined;
 	let pending: Switch | undefined;
 	let requestSwitch: SharedOutput["requestSwitch"];
@@ -64,12 +68,23 @@ export function offerOutput(
 	const requests = startRequests(context, () => !signal.aborted && current(), mutedPlayback);
 	const ready = () =>
 		!signal.aborted && document.visibilityState === "visible" && context.state === "running" && !sessionInterrupted();
+	function observeStartup() {
+		if (
+			signal.aborted ||
+			document.visibilityState !== "visible" ||
+			sessionInterrupted() ||
+			String(context.state) === "interrupted"
+		)
+			settleStartup(-1);
+		else if (context.state === "running") settleStartup(epoch);
+	}
 	function lost(reason: OutputLoss) {
 		requests.cancel();
 		epoch++;
 		interrupt?.(reason);
 	}
 	function check(tap: boolean) {
+		observeStartup();
 		if (context.state !== "running" || sessionInterrupted()) nativeRoute?.dispose();
 		if (context.state !== "running") {
 			preparing?.abort();
@@ -90,13 +105,17 @@ export function offerOutput(
 		observe?.();
 		preparing?.abort();
 		requests.cancel();
-		if (document.visibilityState !== "visible") epoch++;
+		if (document.visibilityState !== "visible") {
+			settleStartup(-1);
+			epoch++;
+		}
 		if (watch) watch.visibility();
 		else changed();
 	}
 	function revoke() {
 		if (signal.aborted) return;
 		lifetime.abort();
+		settleStartup(-1);
 		nativeRoute?.dispose();
 		preparing?.abort();
 		context.removeEventListener("statechange", changed);
@@ -524,6 +543,7 @@ export function offerOutput(
 		return Object.freeze(handle);
 	}
 	const output: SharedOutput = Object.freeze({
+		startupEpoch,
 		sampleRate: context.sampleRate,
 		get available() {
 			return ready();
@@ -546,6 +566,19 @@ export function offerOutput(
 		decode,
 		revoke,
 	});
+	observeStartup();
+	notify(() =>
+		session()?.addEventListener?.(
+			"statechange",
+			() => {
+				if (sessionInterrupted()) {
+					settleStartup(-1);
+					epoch++;
+				}
+			},
+			{ signal },
+		),
+	);
 	context.addEventListener("statechange", changed);
 	document.addEventListener("visibilitychange", visibility);
 	window.addEventListener("pagehide", revoke);

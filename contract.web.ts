@@ -33,6 +33,7 @@ export interface NativeRoute {
 	dispose(): void;
 }
 export interface SharedOutput {
+	readonly startupEpoch?: Promise<number>;
 	native?(element: HTMLAudioElement): NativeRoute | undefined;
 	readonly epoch: number;
 	readonly available: boolean;
