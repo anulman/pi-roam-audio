@@ -3,7 +3,7 @@ import { PageConnection, pageHold, useHeld, useHost, useMe, useRegistry } from "
 import { useLayoutEffect } from "react";
 import { AudioClients, AudioProviders } from "./contract.web.ts";
 import { inspect } from "./debug-web.ts";
-import { compatible, repository } from "./distribution.ts";
+import { compatible, repository, standalone } from "./distribution.ts";
 import { registerRoutes } from "./routes.ts";
 import { Sources } from "./sources.ts";
 
@@ -22,17 +22,23 @@ export default defineFacet((host, self) => {
 		const input = inputs?.size === 1 ? inputs.entries().next().value : undefined;
 		const connected = useRegistry(PageConnection) === "connected";
 		const params =
-			person && connected && output && input ? { ids: [repository, output[0], input[0]].join(",") } : undefined;
+			person && connected && (output || outputs?.size === 0) && input
+				? { ids: [repository, output?.[0], input[0]].filter(Boolean).join(",") }
+				: undefined;
 		const proof = useHeld(Sources, params, ["eligible"]);
 		const sources = proof.kind === "ready" ? proof.held.data.eligible : undefined;
 		const provider = output?.[0],
 			client = input?.[0];
 		const revision =
-			output && input && sources && compatible(sources, output[0], input[0], output[1], input[1])
+			input &&
+			sources &&
+			(output
+				? compatible(sources, output[0], input[0], output[1], input[1])
+				: outputs?.size === 0 && standalone(sources, input[0], input[1]))
 				? sources.find((row) => row.id === client)?.commit
 				: undefined;
 		useLayoutEffect(() => {
-			if (!connected || !person || !provider || !client || !revision) return;
+			if (!connected || !person || !client || !revision) return;
 			const allowed = () =>
 				page.usableRegistry(PageConnection)?.value === "connected" &&
 				page.usableRegistry(AudioProviders)?.value === providers &&

@@ -3,6 +3,7 @@ import { ServerRuntime, type SourcesListing } from "@earendil-works/pi-roam/v1/s
 import { declare } from "./debug-server.ts";
 import { distributionURL } from "./distribution.ts";
 import { type Source, Sources } from "./sources.ts";
+import { allowNative } from "./stream-http.ts";
 
 export function eligible(list: SourcesListing, ids: readonly string[]): Source[] {
 	if (list.kind !== "ready") return [];
@@ -34,6 +35,7 @@ export function eligible(list: SourcesListing, ids: readonly string[]): Source[]
 }
 export default defineFacet((host, self) => {
 	declare(host, self);
+	allowNative(host);
 	host.serve(
 		Sources,
 		({ ids }, _principal, _admission, self) => {

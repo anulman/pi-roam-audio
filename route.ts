@@ -1,10 +1,12 @@
 import type { AudioClient, ClientPort, Participant, ProviderPort } from "./contract.web.ts";
 import { createCoordinator } from "./coordinator.ts";
+import { createDriver } from "./driver.ts";
 import type { PlaybackClient } from "./mixer.web.ts";
 import { createPlaybackParticipants } from "./participants.ts";
 
 export function route(providerKey: object, clientKey: object, current: () => boolean) {
 	let open = true;
+	let driver: ReturnType<typeof createDriver> | undefined;
 	let binding: AbortController | undefined;
 	let decoded: AudioClient | undefined;
 	let pcm: PlaybackClient | undefined;
@@ -14,6 +16,7 @@ export function route(providerKey: object, clientKey: object, current: () => boo
 	function disconnect() {
 		const previous = binding;
 		binding = undefined;
+		driver = undefined;
 		decoded = undefined;
 		pcm = undefined;
 		files.changed();
@@ -31,6 +34,7 @@ export function route(providerKey: object, clientKey: object, current: () => boo
 	const participant: Participant = {
 		begin() {
 			if (!live() || !binding) return;
+			if (driver) return driver.begin();
 			if (decoded) return files.begin();
 			const attempt = frames.begin();
 			if (attempt) return { ...attempt, beforeResume: () => true };
@@ -39,6 +43,12 @@ export function route(providerKey: object, clientKey: object, current: () => boo
 	};
 	const provider: ProviderPort = { provider: (key) => (key === providerKey && live() ? participant : undefined) };
 	const client: ClientPort = {
+		driver(key, permission) {
+			const signal = bind(key, permission);
+			if (!signal) return;
+			driver = createDriver(signal, live);
+			return driver.client;
+		},
 		client: (key, receiver, permission) => bind(key, permission, receiver),
 		pcm: (key, receiver, permission) => bind(key, permission, undefined, receiver),
 	};

@@ -11,7 +11,7 @@ import {
 import { audio } from "./plugin.ts";
 import { route } from "./route.ts";
 
-export type Selection = { provider: string; client: string; allowed: () => boolean };
+export type Selection = { provider?: string; client: string; allowed: () => boolean };
 export function offers() {
 	const tables = new WeakMap<object, Map<string, object>>();
 	return {
@@ -67,26 +67,28 @@ export function registerRoutes(host: FacetHost<PiRoamPrincipal>) {
 			old?.clear();
 			const pair = selection;
 			if (!pair) return;
-			const output = outputs.get(pair.provider),
+			const output = pair.provider ? outputs.get(pair.provider) : undefined,
 				input = inputs.get(pair.client);
-			const from = providers.read(p.value)?.get(pair.provider),
+			const from = pair.provider ? providers.read(p.value)?.get(pair.provider) : undefined,
 				to = clients.read(c.value)?.get(pair.client);
-			if (!output || !input || !from || !to || from === to) return;
+			if ((pair.provider && (!output || !from)) || !input || !to || from === to) return;
 			const current = () =>
 				selection === pair &&
 				pair.allowed() &&
-				providers.read(p.value)?.get(pair.provider) === from &&
+				(pair.provider
+					? providers.read(p.value)?.get(pair.provider) === from
+					: providers.read(p.value)?.size === 0) &&
 				clients.read(c.value)?.get(pair.client) === to;
 			if (!current()) return;
-			const session = route(from, to, current);
-			output.set(session.provider);
+			const session = route(from ?? Object.freeze({}), to, current);
+			output?.set(session.provider);
 			input.set(session.client);
 			active = {
 				current,
 				close: session.close,
 				clear() {
 					session.close();
-					output.set(undefined);
+					output?.set(undefined);
 					input.set(undefined);
 				},
 			};

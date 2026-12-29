@@ -31,3 +31,22 @@ export function compatible(sources: readonly Source[], provider: string, client:
 		return false;
 	}
 }
+
+export function standalone(sources: readonly Source[], client: string, marker: object) {
+	if (sources.length !== 2 || client === repository) return false;
+	const self = sources.find((row) => row.id === repository && row.url === address);
+	const input = sources.find((row) => row.id === client);
+	if (
+		!self ||
+		!input ||
+		input.url === address ||
+		!distributionURL(input.url) ||
+		!sources.every((row) => /^[0-9a-f]{40}$/.test(row.commit))
+	)
+		return false;
+	try {
+		return field(marker, "audio") === self.commit;
+	} catch {
+		return false;
+	}
+}

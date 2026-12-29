@@ -1,3 +1,4 @@
+import type { DriverPort } from "./driver-contract.ts";
 import type { PlaybackClient } from "./mixer.web.ts";
 import { audio } from "./plugin.ts";
 export type OutputLoss = "timeout" | "interrupted" | "drift" | "closed" | "ended" | "blocked";
@@ -72,7 +73,7 @@ export interface Participant {
 export interface ProviderPort {
 	provider(key: object): Participant | undefined;
 }
-export interface ClientPort {
+export interface ClientPort extends DriverPort {
 	client(key: object, receiver: AudioClient, permission: AbortSignal): AbortSignal | undefined;
 	pcm(key: object, receiver: PlaybackClient, permission: AbortSignal): AbortSignal | undefined;
 }
