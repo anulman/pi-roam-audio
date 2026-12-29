@@ -1,6 +1,6 @@
 {
 	"name": "pi-audio",
-	"version": "0.3.0",
+	"version": "0.4.0",
 	"private": true,
 	"license": "MIT",
 	"type": "module",
@@ -10,7 +10,6 @@
 	},
 	"files": [
 		"*.ts",
-		"*.tsx",
 		"plugin.json",
 		"THIRD-PARTY-NOTICES.md",
 		"tsconfig.json"

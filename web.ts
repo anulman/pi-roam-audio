@@ -1,20 +1,43 @@
-import { defineFacet, Translations } from "@earendil-works/pi-roam/v1";
-import { pageHold } from "@earendil-works/pi-roam/v1/web";
-import { preferenceSection } from "@earendil-works/pi-roam/v1/web/preferences";
-import { audio } from "./plugin.ts";
+import { defineFacet } from "@earendil-works/pi-roam/v1";
+import { PageConnection, pageHold, useHeld, useHost, useMe, useRegistry } from "@earendil-works/pi-roam/v1/web";
+import { useLayoutEffect } from "react";
+import { AudioClients, AudioProviders } from "./contract.web.ts";
+import { compatible, repository } from "./distribution.ts";
 import { registerRoutes } from "./routes.ts";
-import { controls } from "./settings.tsx";
+import { Sources } from "./sources.ts";
 
-const messages = audio.messages({ en: { section: "Audio" } });
 export default defineFacet((host, self) => {
 	const routes = registerRoutes(host);
-	const ui = controls(routes.providers, routes.clients, routes.select);
-	pageHold(self, ui.Hold);
-	preferenceSection(self, {
-		name: "audio",
-		title: messages.message("section"),
-		icon: ui.Icon,
-		component: ui.Settings,
+	pageHold(self, function Playback() {
+		const page = useHost();
+		const me = useMe();
+		const person = me?.kind === "person" ? me.person : undefined;
+		const providers = useRegistry(AudioProviders),
+			clients = useRegistry(AudioClients);
+		const outputs = routes.providers(providers),
+			inputs = routes.clients(clients);
+		const output = outputs?.size === 1 ? outputs.entries().next().value : undefined;
+		const input = inputs?.size === 1 ? inputs.entries().next().value : undefined;
+		const connected = useRegistry(PageConnection) === "connected";
+		const params =
+			person && connected && output && input ? { ids: [repository, output[0], input[0]].join(",") } : undefined;
+		const proof = useHeld(Sources, params, ["eligible"]);
+		const sources = proof.kind === "ready" ? proof.held.data.eligible : undefined;
+		const provider = output?.[0],
+			client = input?.[0];
+		const revision =
+			output && input && sources && compatible(sources, output[0], input[0], output[1], input[1])
+				? sources.find((row) => row.id === client)?.commit
+				: undefined;
+		useLayoutEffect(() => {
+			if (!connected || !person || !provider || !client || !revision) return;
+			const allowed = () =>
+				page.usableRegistry(PageConnection)?.value === "connected" &&
+				page.usableRegistry(AudioProviders)?.value === providers &&
+				page.usableRegistry(AudioClients)?.value === clients;
+			routes.select({ provider, client, allowed });
+			return () => routes.select(undefined);
+		}, [page, person, connected, provider, client, revision, providers, clients]);
+		return null;
 	});
-	self.contribute(Translations, messages.translations);
 });

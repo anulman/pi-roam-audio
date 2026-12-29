@@ -3,6 +3,7 @@ import test from "node:test";
 import { createHost } from "@earendil-works/chord";
 import { BACKGROUND_CONTEXT as ctx, defineFacet } from "@earendil-works/pi-roam/v1";
 import { AudioClients, AudioProviders, clientInbox, providerInbox } from "../contract.web.ts";
+import { address, compatible, repository } from "../distribution.ts";
 import { offers, registerRoutes } from "../routes.ts";
 import { eligible } from "../server.ts";
 
@@ -22,11 +23,12 @@ test("only unique untyped Git markers are eligible and none are readable from th
 test("only manager-approved exact current HTTPS commit pins are candidates", () => {
 	const running = {
 		kind: "git",
-		url: "https://github.com/example/synthetic",
+		url: "https://github.com/anulman/pi-roam-synthetic",
 		ref: { kind: "commit" },
 		commit: "7".repeat(40),
 	};
 	const row = {
+		source: "git:github.com/anulman/pi-roam-synthetic",
 		repository: client,
 		running,
 		pinned: true,
@@ -39,6 +41,7 @@ test("only manager-approved exact current HTTPS commit pins are candidates", () 
 	assert.deepEqual(sources(row), [{ id: client, url: running.url, commit: running.commit }]);
 	assert.deepEqual(sources(row, row), []);
 	for (const change of [
+		{ source: "git:github.com/other/pi-roam-synthetic" },
 		{ repository: other },
 		{ running: null },
 		{ case: "changed" },
@@ -166,3 +169,42 @@ for (const collision of ["registration", "inbox"])
 			await host.close(ctx);
 		}
 	});
+
+test("roles bind to this distribution and exact revisions, never a legacy or mutable marker", () => {
+	const audio = "1".repeat(40);
+	const engine = { id: repository, url: address, commit: audio };
+	const out = Object.freeze({ id: provider, url: `${address}-provider`, commit: "2".repeat(40) });
+	const input = { id: client, url: `${address}-client`, commit: "3".repeat(40) };
+	const from = Object.freeze({ audio }),
+		to = Object.freeze({ audio, provider: out });
+	const all = [engine, out, input];
+	assert(compatible(all, provider, client, from, to));
+	for (const rows of [
+		[],
+		[engine, input],
+		[...all, out],
+		[engine, out, { ...input, url: "https://github.com/unrelated/pi-roam-client" }],
+		[{ ...engine, commit: input.commit }, out, input],
+		[engine, { ...out, commit: input.commit }, input],
+	])
+		assert(!compatible(rows, provider, client, from, to));
+	for (const bad of [
+		{},
+		Object.freeze({}),
+		Object.freeze({ audio: input.commit }),
+		{ audio },
+		Object.freeze({
+			get audio() {
+				return audio;
+			},
+		}),
+	])
+		assert(!compatible(all, provider, client, bad, to));
+	for (const bad of [
+		Object.freeze({ audio }),
+		Object.freeze({ audio, provider: { ...out } }),
+		Object.freeze({ audio, provider: Object.freeze({ ...out, id: client }) }),
+	])
+		assert(!compatible(all, provider, client, from, bad));
+	assert(!compatible(all, client, provider, from, to));
+});

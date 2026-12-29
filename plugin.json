@@ -1,6 +1,6 @@
 {
 	"name": "anulman.audio",
 	"title": "Pi Roam Audio",
-	"version": "0.3.0",
+	"version": "0.4.0",
 	"description": "Optional shared browser playback for compatible, opted-in plugins on this page."
 }

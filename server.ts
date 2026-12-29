@@ -1,5 +1,6 @@
 import { allow, constant, defineFacet, deny } from "@earendil-works/pi-roam/v1";
 import { ServerRuntime, type SourcesListing } from "@earendil-works/pi-roam/v1/server";
+import { distributionURL } from "./distribution.ts";
 import { type Source, Sources } from "./sources.ts";
 
 export function eligible(list: SourcesListing, ids: readonly string[]): Source[] {
@@ -21,8 +22,8 @@ export function eligible(list: SourcesListing, ids: readonly string[]): Source[]
 		if (
 			git?.kind !== "git" ||
 			git.ref.kind !== "commit" ||
-			!/^https:\/\/github\.com\/[a-zA-Z0-9-]+\/[a-zA-Z0-9._-]+$/.test(git.url) ||
-			git.url.length > 512 ||
+			!distributionURL(git.url) ||
+			source.source !== `git:${git.url.slice(8)}` ||
 			!/^[0-9a-f]{40}$/.test(git.commit)
 		)
 			continue;
@@ -36,7 +37,7 @@ export default defineFacet((host) => {
 		({ ids }, _principal, _admission, self) => {
 			const runtime = self.registry(ServerRuntime);
 			const sources = self.follow((observer, ctx) => runtime.value.plugins.sources.listed(observer, ctx));
-			return { eligible: self.derive([sources], ([list]) => eligible(list, ids.split(",").slice(0, 32))) };
+			return { eligible: self.derive([sources], ([list]) => eligible(list, ids.split(",").slice(0, 3))) };
 		},
 		{
 			admit: (_params, principal) =>

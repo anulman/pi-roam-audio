@@ -1,0 +1,33 @@
+import type { Source } from "./sources.ts";
+
+export const repository = "git-pi-roam-audio-wjc2uisaqpisp";
+export const address = "https://github.com/anulman/pi-roam-audio";
+
+export function distributionURL(url: string) {
+	return /^https:\/\/github\.com\/anulman\/pi-roam-[a-z0-9-]+$/.test(url) && url.length <= 512;
+}
+function field(marker: unknown, key: string): unknown {
+	if (!marker || typeof marker !== "object" || !Object.isFrozen(marker)) return;
+	return Object.getOwnPropertyDescriptor(marker, key)?.value;
+}
+
+export function compatible(sources: readonly Source[], provider: string, client: string, from: object, to: object) {
+	if (sources.length !== 3 || new Set([repository, provider, client]).size !== 3 || from === to) return false;
+	if (!sources.every((row) => distributionURL(row.url) && /^[0-9a-f]{40}$/.test(row.commit))) return false;
+	const self = sources.find((row) => row.id === repository && row.url === address);
+	const output = sources.find((row) => row.id === provider);
+	const input = sources.find((row) => row.id === client);
+	if (!self || !input || !output || new Set(sources.map((row) => row.url)).size !== 3) return false;
+	try {
+		const pin = field(to, "provider");
+		return (
+			field(from, "audio") === self.commit &&
+			field(to, "audio") === self.commit &&
+			field(pin, "id") === output.id &&
+			field(pin, "url") === output.url &&
+			field(pin, "commit") === output.commit
+		);
+	} catch {
+		return false;
+	}
+}

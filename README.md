@@ -1,8 +1,8 @@
 # Pi Roam Audio
 
-A page-local playback mixer for Pi Roam 1.12. A provider can lend its existing playback output to an approved client. Audio has no microphone access, track library, playback controls or hard dependency on either role. It does not create a new audio context.
+A page-local playback mixer for Pi Roam 1.12. A provider can lend its existing playback output to a compatible client. Audio has no microphone access, track library, playback controls or hard dependency on either role. It does not create a new audio context.
 
-## Install and approve
+## Install
 
 1. Check that both adapters support the same **exact Audio commit**. In **Plugins → Add plugin**, enter `https://github.com/anulman/pi-roam-audio@` followed by that full 40-character commit. Alternatively, set `AUDIO_SHA` and run:
 
@@ -11,18 +11,19 @@ pi-roam plugin install "https://github.com/anulman/pi-roam-audio@${AUDIO_SHA:?Se
 ```
 
 2. Install each adapter from its own pinned HTTPS GitHub URL with `@` and a full commit. Apply changes and reload the page. A branch, tag, local folder or matching manifest name is not sufficient.
-3. In **Settings → Audio**, verify both repository URLs, revisions and roles. Choose **Approve pair**. This saves one pairing for this browser and account using a Pi Roam page slot. It does not start playback, enable a client’s own permissions or grant access to files. Start the provider with a fresh foreground gesture after approval.
-4. Use **Revoke approval** to disconnect the pair. A different adapter revision or role requires explicit approval. Replacing the pair ends the previous route. An unchanged pair can reconnect on later visits; a disconnected page has no live route. The last saved pair can be revoked even while an adapter is absent.
+3. Start the provider with a trusted foreground gesture. Audio has no settings or controls. Installing the plugins does not start playback, give access to a library or change any client preferences. Keep using the client’s own playback controls. Disconnecting or disabling an adapter ends the route.
 
-Install only code you trust. These checks isolate cooperative plugins at the API boundary; they are not a sandbox against malicious JavaScript sharing the page or browser storage. The server facet checks requested plugin source keys against the manager’s current, admitted, pinned Git artifacts. It returns matching repository coordinates and commits to signed-in people, not the full manager listing. No media goes through the server.
+This distribution trusts the administrator’s installation of reviewed, exact commits under `https://github.com/anulman/pi-roam-*`. Verify the release hashes before installing: the manager reports the source and installed revision, not a signed attestation of authorship. Audio checks the current, admitted, pinned Git artifacts of itself and both adapters. It declines ambiguous registrations, other namespaces, pending changes and incompatible pins. Older adapters do not opt in to this protocol. Audio does not read, migrate or write old browser grants.
+
+These checks isolate cooperative plugins at the API boundary; they are not a sandbox against arbitrary JavaScript sharing the page. Only matching Git coordinates are sent to signed-in people. No media goes through the server.
 
 ## Adapter contract
 
 `contract.web.ts` defines the public structural types. An adapter may declare these locally so Audio remains optional. Both roles must independently verify Audio’s exact HTTPS commit and manager identity, including on reconnect. Audio pins neither role in its code.
 
-- Use `plugin("anulman.audio")` for the following registries. Contribute a fresh opaque per-facet object to `providers` v1 or `clients` v2, untyped. Do not contribute callbacks, a context or media. The composed registration table is opaque. A duplicate offer is ineligible.
+- Use `plugin("anulman.audio")` for the following registries. Contribute a fresh, untyped per-facet marker: `Object.freeze({audio})` to `providers` v1 or `Object.freeze({audio, provider: Object.freeze({id, url, commit})})` to `clients` v2. Here `audio` is this release’s exact commit, and the client independently verifies and pins the provider’s manager repository key, HTTPS URL and full commit. Do not contribute callbacks, a context or media. The composed registration table is opaque. A duplicate offer is ineligible.
 - Serve your own `provider-inbox-<repository>` v1 or `client-inbox-<repository>` v1, using your exact Pi Roam Git repository key. Only accept a single v1 contribution from the verified Audio repository with object type `anulman.audio.routes`. Keep its endpoint private, for example by returning an opaque token from `compose` and indexing a facet-local `WeakMap` by that token. Never publish the endpoint through a registry value. With no verified endpoint, continue standalone.
-- Audio declares the per-role routes when its local object opens. Up to 32 distinct adapter keys can register. One approved pair is active. An undefined port means no authorization. The provider calls `port.provider(marker)` to get a stable participant for the current generation only. A client calls `port.client(marker, receiver, permissionSignal)` for decoded files or `port.pcm(marker, receiver, permissionSignal)` for PCM. A successful binding returns an `AbortSignal`, not a playback lease. Abort the permission signal on teardown. Do not reuse retired ports or registrations.
+- Audio declares the per-role routes when its local object opens. The mixer supports separate decoded and PCM clients. This distribution enables just one unambiguous provider and one client at a time. An undefined port means no authorization. The provider calls `port.provider(marker)` to get a stable participant for the current generation only. A client calls `port.client(marker, receiver, permissionSignal)` for decoded files or `port.pcm(marker, receiver, permissionSignal)` for PCM. A successful binding returns an `AbortSignal`, not a playback lease. Abort the permission signal on teardown. Do not reuse retired ports or registrations.
 - Call `participant.begin()` synchronously during a trusted, visible user gesture. The provider alone owns output policy. On success call `attach(playbackContext, optionalAuthority)` once, check `beforeResume(explicit)` as applicable and `cancel()` on exit. `attached?.()` reports a live accepted decoded output, not audibility. Clients receive revocable operations, never the provider’s context, native nodes or capture streams.
 
 ## Playback lifecycle
