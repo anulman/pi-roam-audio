@@ -11,7 +11,7 @@ export interface SharedTrack {
 		hold?: (waiting: boolean) => void,
 		request?: object,
 	): boolean;
-	pause(): void;
+	pause(remote?: boolean): void;
 	gain?(value: number): boolean;
 	quiet(value: boolean): void;
 	dispose(): void;
@@ -34,9 +34,16 @@ export interface SharedOutput {
 	revoke(): void;
 	/** One explicit command on the current hidden route, never restoration or succession. */
 	requestStart?(signal: AbortSignal, primerPaused?: boolean): StartRequest | undefined;
+	requestSwitch?(active: SharedTrack, signal: AbortSignal, ended?: boolean | "resume"): StartRequest | undefined;
 	usePrepared?(signal: AbortSignal, request: object): boolean;
-	stream?(source: PcmStream, signal: AbortSignal, request?: object, offsetSeconds?: number): Promise<SharedTrack>;
-	decode(data: ArrayBuffer, signal: AbortSignal, request?: object): Promise<SharedTrack>;
+	stream?(
+		source: PcmStream,
+		signal: AbortSignal,
+		request?: object,
+		offsetSeconds?: number,
+		primerPaused?: boolean,
+	): Promise<SharedTrack>;
+	decode(data: ArrayBuffer, signal: AbortSignal, request?: object, primerPaused?: boolean): Promise<SharedTrack>;
 }
 export interface AudioClient {
 	/** Falsy to decline. Rotate the token and revoke on permission or account changes. */

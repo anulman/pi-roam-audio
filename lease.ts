@@ -1,10 +1,29 @@
 import type { AudioClient, OutputLoss, PcmStream, SharedOutput, SharedTrack, StartRequest } from "./contract.web.ts";
 import { followOutput, sessionInterrupted, systemPaused } from "./hold.ts";
 import { playbackLane } from "./lane.ts";
-import { startRequests } from "./request.ts";
+import { session, startRequests } from "./request.ts";
 import { streamLane } from "./stream.ts";
 
-type Lane = ReturnType<typeof playbackLane> & { position?: () => number; hold?: (value: boolean) => void };
+type Lane = ReturnType<typeof playbackLane> & {
+	position?: () => number;
+	hold?: (value: boolean) => void;
+	scheduled?: () => boolean;
+	adopt?: () => void;
+};
+type Switch = {
+	token: StartRequest;
+	gain: GainNode;
+	retire: () => void;
+	valid: () => boolean;
+	candidate?: SharedTrack;
+};
+function paused() {
+	try {
+		return globalThis.navigator?.mediaSession?.playbackState === "paused";
+	} catch {
+		return false;
+	}
+}
 function notify(fn: () => void) {
 	try {
 		fn();
@@ -28,6 +47,10 @@ export function offerOutput(
 	let watch: ReturnType<typeof followOutput> | undefined;
 	let epoch = 0;
 	let preparing: AbortController | undefined;
+	let pending: Switch | undefined;
+	let requestSwitch: SharedOutput["requestSwitch"];
+	let clearRemote: (() => void) | undefined;
+	let observe: (() => void) | undefined;
 	const requests = startRequests(context, () => !signal.aborted && current(), mutedPlayback);
 	const ready = () =>
 		!signal.aborted && document.visibilityState === "visible" && context.state === "running" && !sessionInterrupted();
@@ -39,6 +62,7 @@ export function offerOutput(
 	function check(tap: boolean) {
 		if (context.state !== "running") {
 			preparing?.abort();
+			clearRemote?.();
 			requests.cancel();
 			epoch++;
 		}
@@ -52,6 +76,7 @@ export function offerOutput(
 		else check(false);
 	}
 	function visibility() {
+		observe?.();
 		preparing?.abort();
 		requests.cancel();
 		if (document.visibilityState !== "visible") epoch++;
@@ -70,9 +95,17 @@ export function offerOutput(
 		done();
 		notify(() => client.closed(output));
 	}
-	async function stream(source: PcmStream, command: AbortSignal, request?: object, offset = 0): Promise<SharedTrack> {
+	async function stream(
+		source: PcmStream,
+		command: AbortSignal,
+		request?: object,
+		offset = 0,
+		primerPaused = false,
+	): Promise<SharedTrack> {
+		const handoff = pending && pending.token === request ? pending : undefined;
+		const primer = request === undefined ? primerPaused && paused() : requests.primer(request);
 		if (
-			track ||
+			(handoff ? !handoff.valid() : track) ||
 			budget.decoding ||
 			command.aborted ||
 			!current() ||
@@ -97,8 +130,12 @@ export function offerOutput(
 					source,
 					offset,
 					controller,
-					() => !signal.aborted && current(),
+					() => {
+						observe?.();
+						return !signal.aborted && current();
+					},
 					() => lost("blocked"),
+					handoff?.gain,
 				),
 				canceled,
 			]);
@@ -108,7 +145,7 @@ export function offerOutput(
 				(request === undefined ? !ready() : !requests.decoded(command, request))
 			)
 				throw Error("Unavailable");
-			return attach(lane, lane.duration, command, request);
+			return attach(lane, lane.duration, command, request, primer, handoff);
 		} catch (error) {
 			controller.abort();
 			lane?.laneDispose();
@@ -121,7 +158,13 @@ export function offerOutput(
 			token?.removeEventListener("abort", abort);
 		}
 	}
-	async function decode(data: ArrayBuffer, signal: AbortSignal, request?: object): Promise<SharedTrack> {
+	async function decode(
+		data: ArrayBuffer,
+		signal: AbortSignal,
+		request?: object,
+		primerPaused = false,
+	): Promise<SharedTrack> {
+		const primer = request === undefined ? primerPaused && paused() : requests.primer(request);
 		if (
 			track ||
 			budget.decoding ||
@@ -155,9 +198,81 @@ export function offerOutput(
 		const duration = pcm.duration;
 		const lane = playbackLane(context, pcm);
 		pcm = undefined;
-		return attach(lane, duration, signal, request);
+		return attach(lane, duration, signal, request, primer);
 	}
-	function attach(lane: Lane, duration: number, signal: AbortSignal, request?: object): SharedTrack {
+	function attach(
+		lane: Lane,
+		duration: number,
+		signal: AbortSignal,
+		request: object | undefined,
+		primer: boolean,
+		handoff?: Switch,
+	): SharedTrack {
+		let remote: AbortController | undefined;
+		let sameRoute: (() => boolean) | undefined;
+		let terminal = false;
+		let level: number | undefined;
+		const observePause = () => {
+			if (!paused()) primer = false;
+		};
+		function clear() {
+			remote?.abort();
+			remote = undefined;
+			sameRoute = undefined;
+		}
+		function offer(active: SharedTrack, command: AbortSignal, ended: boolean | "resume" = false) {
+			if (
+				active !== handle ||
+				track !== handle ||
+				signal.aborted ||
+				command === signal ||
+				watch?.waiting() ||
+				pending ||
+				budget.decoding
+			)
+				return;
+			const resume = ended === "resume";
+			const running = () => playing && position() < duration && (!lane.scheduled || lane.scheduled());
+			if (resume ? !sameRoute?.() : ended ? !terminal : !running()) return;
+			terminal = false;
+			observePause();
+			const token = requests.requestStart(command, primer);
+			if (!token) return;
+			const change: Switch = {
+				token,
+				gain: lane.gainNode(),
+				retire: () => retire(true),
+				valid: () =>
+					pending === change &&
+					track === handle &&
+					!signal.aborted &&
+					!watch?.waiting() &&
+					(resume ? !!sameRoute?.() : ended || running()),
+			};
+			pending = change;
+			token.signal.addEventListener(
+				"abort",
+				() => {
+					if (pending !== change) return;
+					pending = undefined;
+					change.candidate?.dispose();
+				},
+				{ once: true },
+			);
+			return token;
+		}
+		function install() {
+			track = handle;
+			requestSwitch = offer;
+			clearRemote = clear;
+			observe = observePause;
+			interrupt = (reason) => {
+				const callback = stopped;
+				pause();
+				if (callback) notify(() => callback(reason));
+			};
+		}
+
 		let playing = false;
 		let start = 0,
 			offset = 0;
@@ -166,8 +281,48 @@ export function offerOutput(
 			playing && lane.position
 				? lane.position()
 				: Math.min(duration, offset + (playing ? Math.max(0, context.currentTime - start) : 0));
-		function pause() {
-			if (request !== undefined && track === handle) requests.cancel();
+		function pause(explicit = false) {
+			if (track !== handle) {
+				if (handoff && pending === handoff) requests.cancel();
+				return;
+			}
+			clear();
+			terminal = false;
+			if (
+				explicit === true &&
+				playing &&
+				!watch?.waiting() &&
+				context.state === "running" &&
+				!sessionInterrupted() &&
+				position() < duration
+			) {
+				remote = new AbortController();
+				primer = paused();
+				try {
+					const route = session(),
+						mode = route?.type,
+						media = globalThis.navigator?.mediaSession;
+					const authority = mode === "playback" ? mutedPlayback?.() : undefined;
+					sameRoute = () => {
+						try {
+							return (
+								session() === route &&
+								route?.type === mode &&
+								globalThis.navigator?.mediaSession === media &&
+								(mode !== "playback" || (!!authority && !authority.aborted && mutedPlayback?.() === authority))
+							);
+						} catch {
+							return false;
+						}
+					};
+					const options = { once: true, signal: remote.signal };
+					route?.addEventListener?.("statechange", clear, options);
+					authority?.addEventListener("abort", clear, options);
+				} catch {
+					clear();
+				}
+			} else primer = false;
+			requests.cancel();
 			if (!playing) return;
 			watch?.clear();
 			watch = undefined;
@@ -176,13 +331,26 @@ export function offerOutput(
 			stopped = undefined;
 			lane.laneCut();
 		}
-		function dispose() {
-			if (track !== handle) return;
+		function retire(keepGain: boolean) {
 			pause();
-			lane.laneDispose();
+			lane.laneDispose(keepGain);
 			interrupt = undefined;
+			requestSwitch = undefined;
+			clearRemote = undefined;
+			observe = undefined;
 			track = undefined;
 			signal.removeEventListener("abort", dispose);
+		}
+		function dispose() {
+			if (handoff) {
+				const parent = handoff;
+				handoff = undefined;
+				signal.removeEventListener("abort", dispose);
+				lane.laneDispose();
+				if (pending === parent) requests.cancel();
+				return;
+			}
+			if (track === handle) retire(false);
 		}
 		const handle: SharedTrack = {
 			duration,
@@ -190,6 +358,11 @@ export function offerOutput(
 			pause,
 			dispose,
 			gain(value) {
+				if (handoff) {
+					if (pending !== handoff || !Number.isFinite(value) || value < 0 || value > 1) return false;
+					level = value;
+					return true;
+				}
 				return track === handle && lane.laneGain(value, context.currentTime, value < 1 ? 0.012 : 0.085);
 			},
 			quiet(value) {
@@ -197,7 +370,7 @@ export function offerOutput(
 			},
 			play(at, ended, interrupted, holding, permit) {
 				if (
-					track !== handle ||
+					(handoff ? !handoff.valid() : track !== handle || !!pending) ||
 					playing ||
 					signal.aborted ||
 					!Number.isFinite(at) ||
@@ -209,19 +382,13 @@ export function offerOutput(
 				)
 					return false;
 				request = undefined;
+				clear();
+				terminal = false;
+				observePause();
 				offset = at;
 				start = context.currentTime;
 				stopped = interrupted;
 				playing = true;
-				watch = followOutput(
-					context,
-					(value) => {
-						lane.hold?.(value);
-						if (playing) notify(() => holding?.(value));
-					},
-					lost,
-					mutedPlayback,
-				);
 				const ok = lane.laneStart(0, at, () => {
 					if (context.state !== "running" || watch?.waiting()) {
 						lost("ended");
@@ -232,18 +399,41 @@ export function offerOutput(
 					playing = false;
 					stopped = undefined;
 					offset = duration;
+					terminal = !pending;
+					requests.cancel();
 					notify(ended);
+					terminal = false;
 				});
-				if (!ok) pause();
-				return ok;
+				if (!ok) {
+					if (handoff) {
+						pending = undefined;
+						dispose();
+					} else pause();
+					return false;
+				}
+				if (handoff) {
+					const previous = handoff;
+					handoff = undefined;
+					pending = undefined;
+					previous.retire();
+					lane.adopt?.();
+					install();
+					if (level !== undefined) handle.gain?.(level);
+				}
+				watch = followOutput(
+					context,
+					(value) => {
+						lane.hold?.(value);
+						if (playing) notify(() => holding?.(value));
+					},
+					lost,
+					mutedPlayback,
+				);
+				return true;
 			},
 		};
-		track = handle;
-		interrupt = (reason) => {
-			const callback = stopped;
-			pause();
-			if (callback) notify(() => callback(reason));
-		};
+		if (handoff) handoff.candidate = handle;
+		else install();
 		signal.addEventListener("abort", dispose, { once: true });
 		return Object.freeze(handle);
 	}
@@ -262,7 +452,9 @@ export function offerOutput(
 			}
 			return requests.requestStart(command, primerPaused);
 		},
-		usePrepared: requests.usePrepared,
+		requestSwitch: (active: SharedTrack, command: AbortSignal, ended?: boolean | "resume") =>
+			requestSwitch?.(active, command, ended),
+		usePrepared: (command: AbortSignal, token: object) => !pending && requests.prepared(command, token),
 		stream,
 		decode,
 		revoke,

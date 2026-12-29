@@ -297,3 +297,206 @@ for (const reason of ["hidden", "stale", "suspended"])
 		assert.equal(log.length, 1);
 		assert.equal(track.position(), 3);
 	});
+
+async function live(t, { decoded = false, hide = true, frames = 8000, ended = () => {}, primer = false } = {}) {
+	const f = fixture(t, frames);
+	let graphs = 0,
+		disconnected = 0;
+	const build = f.ctx.createGain;
+	f.ctx.createGain = () => {
+		graphs++;
+		return {
+			...build(),
+			disconnect() {
+				disconnected++;
+			},
+		};
+	};
+	f.ctx.decodeAudioData = async () => ({ duration: 1, length: 8000, numberOfChannels: 1 });
+	const active = decoded
+		? await f.o.decode(new ArrayBuffer(1), f.command.signal, undefined, primer)
+		: await f.o.stream(f.source, f.command.signal, undefined, 0, primer);
+	assert(active.play(0, ended, () => {}));
+	if (hide) f.hide();
+	const next = new AbortController();
+	const issue = (reason) => f.o.requestSwitch(active, next.signal, reason);
+	const stage = (token, offset = 0) => f.o.stream(f.source, next.signal, token, offset);
+	return { ...f, active, next, issue, stage, graph: () => [graphs, disconnected] };
+}
+function commit(candidate, token, offset = 0) {
+	return candidate.play(
+		offset,
+		() => {},
+		() => {},
+		undefined,
+		token,
+	);
+}
+for (const decoded of [true, false])
+	for (const action of ["skip", "natural", "resume"])
+		test(`${action} on a hidden ${decoded ? "buffer" : "stream"} reuses one gain and only its initial reader`, async (t) => {
+			let natural, extra;
+			const f = await live(t, {
+				decoded,
+				hide: action !== "resume",
+				ended() {
+					natural = f.issue(true);
+					extra = f.issue(true);
+				},
+			});
+			if (action === "resume") {
+				f.ctx.currentTime = 0.375;
+				f.active.pause(true);
+				f.hide();
+				assert(!f.issue());
+				assert(!f.issue(true));
+			} else {
+				assert(!f.issue("resume"));
+				assert(!f.issue(true));
+			}
+			if (action === "natural") {
+				const node = f.starts[0];
+				if (decoded) node.onended();
+				else f.finish(node);
+				assert(!extra);
+				assert(!f.issue(true));
+			}
+			const token = natural ?? f.issue(action === "resume" ? "resume" : false);
+			assert(token);
+			assert(!f.o.available);
+			assert(!token.finish());
+			const prepared = f.o.usePrepared;
+			assert(!prepared(f.next.signal, token));
+			const track = await f.stage(token, 0.25);
+			assert(track.gain(0.2));
+			assert.deepEqual(f.levels, []);
+			assert.deepEqual(f.graph(), [1, 0]);
+			assert(!commit(track, {}, 0.25));
+			assert(commit(track, token, 0.25));
+			assert(!commit(track, token, 0.25));
+			assert.deepEqual(f.levels, [0.2]);
+			assert.equal(track.position(), 0.25);
+			assert.equal(f.pending.at(-1).first, 2000);
+			f.command.abort();
+			f.active.dispose();
+			f.starts[0].stale();
+			assert.equal(f.connected.size, 1);
+			assert(!f.issue());
+			assert.deepEqual(f.graph(), [1, 0]);
+			f.next.abort();
+			assert.equal(f.connected.size, 0);
+			assert.deepEqual(f.graph(), [1, 1]);
+		});
+for (const reason of ["abort", "expire", "read", "start", "hide", "oldEnd", "session", "pause", "revoke"])
+	test(`switch failure: ${reason}`, async (t) => {
+		t.mock.timers.enable({ apis: ["Date", "setTimeout"] });
+		let ends = 0,
+			competing;
+		const f = await live(t, {
+			ended() {
+				ends++;
+				competing = f.issue(true);
+			},
+		});
+		const token = f.issue();
+		assert(token);
+		if (reason === "read") {
+			f.source.read = async () => {
+				throw Error("unavailable");
+			};
+			await assert.rejects(f.stage(token));
+			assert(token.signal.aborted);
+		} else {
+			const next = await f.stage(token);
+			next.quiet(true);
+			switch (reason) {
+				case "abort":
+					f.next.abort();
+					break;
+				case "expire":
+					t.mock.timers.tick(10000);
+					break;
+				case "start":
+					f.ctx.createBufferSource = () => {
+						throw Error("unavailable");
+					};
+					break;
+				case "hide":
+					f.hide();
+					break;
+				case "oldEnd":
+					f.finish(f.starts[0]);
+					break;
+				case "session":
+					f.state("suspended");
+					f.state("running");
+					break;
+				case "pause":
+					f.active.pause();
+					break;
+				case "revoke":
+					f.o.revoke();
+					break;
+			}
+			assert(!commit(next, token));
+			next.dispose();
+		}
+		assert.equal(f.starts.length, 1);
+		assert.deepEqual(f.levels, []);
+		assert(!competing);
+		assert.equal(ends, Number(reason === "oldEnd"));
+		if (!["pause", "revoke", "oldEnd"].includes(reason)) {
+			assert.equal(f.connected.size, 1);
+			assert(!f.starts[0].stopped);
+			assert(f.active.gain(0.6));
+			assert.deepEqual(f.graph(), [1, 0]);
+		}
+	});
+test("a late natural request and a stale callback never authorize playback", async (t) => {
+	const f = await live(t);
+	f.finish(f.starts[0]);
+	f.starts[0].stale();
+	assert(!f.issue(true));
+	assert(!f.issue("resume"));
+	assert(!f.issue());
+});
+test("only a delivered Pause can enable explicit Play, and a later stop or suspension clears it", async (t) => {
+	for (const op of ["manual", "stop", "suspend", "route", "session"]) {
+		const old = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+		const route = Object.assign(new EventTarget(), { state: "active", type: "play-and-record" });
+		Object.defineProperty(globalThis, "navigator", { configurable: true, value: { audioSession: route } });
+		try {
+			const f = await live(t);
+			f.active.pause(op !== "manual");
+			if (op === "stop") f.active.pause();
+			if (op === "suspend") {
+				f.state("suspended");
+				f.state("running");
+			}
+			if (op === "route") navigator.audioSession = { ...route };
+			if (op === "session") route.dispatchEvent(new Event("statechange"));
+			assert(!f.issue("resume"), op);
+			f.o.revoke();
+		} finally {
+			Object.defineProperty(globalThis, "navigator", old);
+		}
+	}
+});
+test("sticky primer proof is specific to uninterrupted playback and cannot excuse a later pause", async (t) => {
+	const old = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+	const mediaSession = { playbackState: "paused" };
+	Object.defineProperty(globalThis, "navigator", { configurable: true, value: { mediaSession } });
+	t.after(() => Object.defineProperty(globalThis, "navigator", old));
+	const ordinary = await live(t);
+	assert(!ordinary.issue());
+	ordinary.o.revoke();
+	const f = await live(t, { primer: true });
+	const token = f.issue();
+	assert(token);
+	const candidate = await f.stage(token);
+	assert(commit(candidate, token));
+	mediaSession.playbackState = "playing";
+	f.hide();
+	mediaSession.playbackState = "paused";
+	assert(!f.o.requestSwitch(candidate, new AbortController().signal));
+});

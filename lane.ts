@@ -16,9 +16,10 @@ export function playbackLane(context: AudioContext, buffer: AudioBuffer) {
 			node.stop();
 		} catch {}
 	}
-	function laneDispose() {
+	function laneDispose(keepGain = false) {
 		laneCut();
 		pcm = undefined;
+		if (keepGain) return;
 		try {
 			gain.disconnect();
 		} catch {}
@@ -67,5 +68,5 @@ export function playbackLane(context: AudioContext, buffer: AudioBuffer) {
 			return false;
 		}
 	}
-	return { laneStart, laneGain, laneCut, laneDispose };
+	return { gainNode: () => gain, laneStart, laneGain, laneCut, laneDispose };
 }

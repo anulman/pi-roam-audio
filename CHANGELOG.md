@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.6.0]
+
+Add a one-use stream handoff on an attached output for active transport commands, genuine queue progression and a delivered media Play after Pause. Keep the existing gain and do not cut a playing track on rejected handoffs.
+
 ## [0.5.0]
 
 Stream long tracks from a client PCM reader through the existing shared output. Bound queued audio and in-flight reads, keep one gain across chunk boundaries, and cancel obsolete pulls on pause, seek or revocation. Existing whole-buffer and scheduled PCM limits are unchanged.

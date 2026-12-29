@@ -42,6 +42,17 @@ The client owns fetching, decoding and seeking. `source` supplies `sampleRate` (
 
 One serial pull, at most one second per chunk, fills six slots including any outstanding pull. Six stereo buffers plus a transient input copy at 192 kHz use at most 10.8 MB of PCM excluding browser internals and client decoder storage. One gain controls the whole queue. `onended` refills it; absolute starts and stops use the audio clock, not timer ticks. Position excludes the short scheduling lead and never runs beyond submitted audio. Pause cuts all queued nodes. Visible resume or seek may need a fresh pull, with a ten-second deadline. If the queue drains early, the track interrupts rather than skipping time or restarting after a delayed read. Platform suspension longer than the queued audio can therefore still require a manual retry.
 
+### Hidden transport on an existing track
+
+`requestSwitch(active, newSignal, reason)` is separate from `requestStart`. It is only for a trusted client on the same running lease. Keep the current handle, queue occurrence and playback request intact while staging. Use a fresh signal for every attempt and abort it on replacement, loss of ownership or authority, interruption, stop or pause. Revalidate the exact queue revision, item and current command before committing. Never infer a command from a visibility change or a restored queue.
+
+- Omit `reason` for an explicit skip or seek while playing. A paused seek changes the client's saved offset only.
+- Pass `true` synchronously from the real end callback only for the next authorized queue occurrence. Never wrap or advance on a stale callback, an interruption or an already pending switch.
+- Call `active.pause(true)` only for an explicit delivered media Pause on a playing track. A later explicit media Play may use `"resume"` for that same paused occurrence at the saved offset. Stop, ordinary `pause()` and loss of permission do not enable resume. A native system action may never reach the page.
+
+Pass the resulting token and new signal to `stream` with an independent reader. This prepares one extra chunk, not another running stream. Only a successful `candidate.play(offset, end, interrupt, hold, token)` retires the old handle and commits the new one on the same gain. Dispose an unused candidate and abort the attempted request on failure. A denied switch does not cut a playing track. There is no automatic browser fallback. For a foreground start without a token, the final optional `primerPaused` argument to `decode` or `stream` must only reflect an observed pause caused by the same successful primer, never an unexplained system pause.
+
+
 
 Track controls are start, position, pause, 20% ducking and disposal. A brief visibility-related suspension can wait passively up to 12 seconds for the same clock. For WebKit’s `interrupted` context state, this requires the same explicitly active `play-and-record` session or an active `playback` session with the same provider-owned intentional-mute signal from `attach(context, mutedPlayback?)`, no paused Media Session, and an interruption within 1 second of hiding or 150 ms of returning. Revocation of that signal, session interruption, route loss or playhead drift ends that hold. No automatic resume. Explicit provider unblock discards a suspended track first. Provider exit, revocation, unloading, pagehide and context closure detach the client; manual playback or queue restoration belongs to the client. Mute and barge-in do not close output.
 

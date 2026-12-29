@@ -3,7 +3,7 @@ import type { StartRequest } from "./contract.web.ts";
 const lifetimeMs = 10000;
 type Phase = "issued" | "decoding" | "decoded" | "fallback" | "prepared";
 type Session = Partial<EventTarget> & { type?: string; state?: string };
-function session() {
+export function session() {
 	return (globalThis.navigator as (Navigator & { audioSession?: Session }) | undefined)?.audioSession;
 }
 
@@ -17,6 +17,7 @@ export function startRequests(
 				token: StartRequest;
 				signal: AbortSignal;
 				phase: Phase;
+				primer: () => boolean;
 				valid: () => boolean;
 				close: (cancel: boolean) => void;
 		  }
@@ -74,7 +75,7 @@ export function startRequests(
 					return false;
 				}
 			}
-			current = { token, signal, phase: "issued", valid, close };
+			current = { token, signal, phase: "issued", valid, close, primer: () => paused };
 			if (!valid()) {
 				abort();
 				return;
@@ -111,6 +112,7 @@ export function startRequests(
 	}
 	return {
 		cancel,
+		primer: (token: object) => current?.token === token && current.primer(),
 		requestStart,
 		decode: (signal: AbortSignal, token: object) => move(signal, token, "issued", "decoding"),
 		decoded: (signal: AbortSignal, token: object) => move(signal, token, "decoding", "decoded"),
@@ -121,7 +123,7 @@ export function startRequests(
 			else request.close(true);
 		},
 		play: (signal: AbortSignal, token: object) => consume(signal, token, "decoded"),
-		usePrepared: (signal: AbortSignal, token: object) =>
+		prepared: (signal: AbortSignal, token: object) =>
 			move(signal, token, "issued", "prepared") || move(signal, token, "fallback", "prepared"),
 	};
 }

@@ -145,6 +145,7 @@ test("no graph exposed, gain only, pause, resume, revoke once and reject stale c
 		"decode",
 		"epoch",
 		"requestStart",
+		"requestSwitch",
 		"revoke",
 		"sampleRate",
 		"stream",

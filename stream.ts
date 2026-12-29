@@ -11,6 +11,7 @@ export async function streamLane(
 	initial: AbortController,
 	live: () => boolean,
 	blocked: () => void,
+	sharedGain?: GainNode,
 ) {
 	const { sampleRate: rate, channels, frames } = input;
 	const duration = frames / rate;
@@ -47,7 +48,7 @@ export async function streamLane(
 	const first = toFrame(offset);
 	let prepared: AudioBuffer | undefined = await pull(first, initial.signal);
 	initial.signal.throwIfAborted();
-	let gain: GainNode | undefined;
+	let gain = sharedGain;
 	function output() {
 		if (!gain) {
 			gain = context.createGain();
@@ -148,6 +149,11 @@ export async function streamLane(
 	}
 	return {
 		duration,
+		gainNode: output,
+		scheduled: () => nodes.size > 0,
+		adopt() {
+			sharedGain = undefined;
+		},
 		position,
 		hold(value: boolean) {
 			waiting = value;
@@ -161,8 +167,9 @@ export async function streamLane(
 			}
 		},
 		laneCut: cut,
-		laneDispose() {
+		laneDispose(keepGain = false) {
 			cut();
+			if (sharedGain || keepGain) return;
 			try {
 				gain?.disconnect();
 			} catch {}
@@ -196,7 +203,8 @@ export async function streamLane(
 					seek = { since: Date.now(), timer: setTimeout(cancelSeek, seekTimeout) };
 					document.addEventListener("visibilitychange", cancelSeek);
 				}
-				pump();
+				if (sharedGain) queueMicrotask(pump);
+				else pump();
 				return true;
 			} catch {
 				cut();
