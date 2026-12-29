@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.9.0]
+
+Add browser-local device discovery and chat controls. Prepare a direct player without starting capture, stage a microphone before Voice starts, and request a destination on a compatible playing element. Keep authenticated range streaming in its existing isolated scope.
+
 ## [0.8.0]
 
 Add an event-driven native playback driver with scoped streaming, seek and queue controls. Retain the player through temporary clock suspension without automatically restarting. Support direct foreground playback without an output provider. Keep the decoded and PCM bindings separate.

@@ -1,0 +1,414 @@
+import type {
+	ClientDevices,
+	DeviceAction,
+	DeviceKind,
+	DevicePort,
+	DeviceRow,
+	DeviceScope,
+	DeviceSnapshot,
+	DeviceStatus,
+	ProviderDevices,
+	VoiceDevices,
+} from "./device-contract.ts";
+
+type Target = {
+	element: HTMLAudioElement & { webkitShowPlaybackTargetPicker?(): void };
+	shared: boolean;
+	key: object;
+	current: () => boolean;
+};
+type Entry = { id: string; kind: DeviceKind; handle: string; label: string };
+type Offer = Parameters<ClientDevices["attachPlayer"]>[0];
+type Voice = { adapter: VoiceDevices; selected?: string; reset?: Entry; captured?: string; version: number };
+const visible = () => document.visibilityState === "visible";
+const same = (a: DeviceScope, b: DeviceScope) => a.session === b.session && a.conversation === b.conversation;
+function errorStatus(error: unknown): DeviceStatus {
+	switch ((error as { name?: string } | null)?.name) {
+		case "SecurityError":
+		case "NotAllowedError":
+			return "denied";
+		case "NotFoundError":
+		case "InvalidStateError":
+			return "unavailable";
+		case "NotSupportedError":
+			return "unsupported";
+		default:
+			return "failed";
+	}
+}
+function view(target?: Target) {
+	if (!target || target.shared || !target.current()) return;
+	const element = target.element;
+	try {
+		const owner = element.ownerDocument,
+			win = owner.defaultView;
+		if (
+			win &&
+			win.document === owner &&
+			win.origin === window.origin &&
+			win.isSecureContext &&
+			!element.paused &&
+			!element.ended
+		)
+			return win;
+	} catch {
+		return;
+	}
+}
+function trusted(event: Event) {
+	return (
+		event instanceof Event &&
+		event.isTrusted &&
+		event.type === "click" &&
+		!!event.currentTarget &&
+		visible() &&
+		navigator.userActivation?.isActive !== false
+	);
+}
+function labelOf(row: MediaDeviceInfo) {
+	const name = row.label.replace(/[\p{Cc}\p{Cf}]/gu, " ").trim();
+	if (!name || name.includes(row.deviceId) || (row.groupId && name.includes(row.groupId))) return "";
+	return Array.from(name).slice(0, 100).join("");
+}
+
+export class DeviceHub extends EventTarget implements DevicePort {
+	#entries: Entry[] = [];
+	#status: DeviceSnapshot["status"] = "idle";
+	#generation = 0;
+	#voices = new Set<Voice>();
+	#offer?: Offer;
+	#target?: Target;
+	#requested?: { element: HTMLAudioElement; id: string };
+	#childIds = new Set<string>();
+	#watch?: AbortController;
+	#enabled = false;
+	#busy = false;
+	#emit() {
+		this.dispatchEvent(new Event("change"));
+	}
+	enable() {
+		if (this.#enabled) return;
+		this.#enabled = true;
+		const watch = new AbortController();
+		this.#watch = watch;
+		const options = { signal: watch.signal };
+		const update = () => {
+			if (this.#status !== "idle" && visible()) void this.refresh();
+		};
+		const invalidate = () => {
+			this.#entries = [];
+			this.#status = this.#status === "idle" ? "idle" : "stale";
+			this.#requested = undefined;
+			this.#childIds.clear();
+			this.#generation++;
+			update();
+			this.#emit();
+		};
+		navigator.mediaDevices?.addEventListener?.("devicechange", invalidate, options);
+		document.addEventListener("visibilitychange", update, options);
+		document.addEventListener("resume", update, options);
+		window.addEventListener("pageshow", update, options);
+		window.addEventListener("pagehide", () => this.reset(), options);
+	}
+	reset() {
+		this.#enabled = false;
+		this.#watch?.abort();
+		this.#watch = undefined;
+		this.#generation++;
+		this.#voices.clear();
+		this.#target = undefined;
+		this.#requested = undefined;
+		this.#offer = undefined;
+		this.#entries = [];
+		this.#childIds.clear();
+		this.#status = "idle";
+		this.#emit();
+	}
+	#voice(scope?: DeviceScope) {
+		if (!scope) return;
+		const matches = [...this.#voices].filter((item) => same(item.adapter.scope, scope));
+		return matches.length === 1 ? matches[0] : undefined;
+	}
+	snapshot(scope?: DeviceScope): DeviceSnapshot {
+		const record = this.#voice(scope),
+			adapter = record?.adapter;
+		const target = this.#target;
+		const active = !!view(target);
+		const canSelectOutput = !!(
+			active &&
+			target &&
+			typeof target.element.setSinkId === "function" &&
+			this.#entries.some((item) => item.kind === "output" && this.#childIds.has(item.id))
+		);
+		const voice = adapter?.phase() ?? "unavailable";
+		const canSelectInput = voice === "stopped" && !!adapter?.canSelect();
+		const entries = record?.reset ? [record.reset, ...this.#entries] : this.#entries;
+		const devices = entries.map(
+			({ kind, id, label, handle }): DeviceRow => ({
+				kind,
+				label,
+				handle,
+				selectable: kind === "input" ? canSelectInput : canSelectOutput && this.#childIds.has(id),
+				active: kind === "input" && record?.captured === id,
+				requested:
+					kind === "input"
+						? record?.selected === id
+						: !!(this.#requested?.id === id && this.#requested.element === target?.element),
+			}),
+		);
+		return {
+			status: this.#status,
+			devices,
+			voice,
+			route: target ? (target.shared ? "shared" : "direct") : "none",
+			canPick: !!(
+				active &&
+				target &&
+				!target.element.disableRemotePlayback &&
+				typeof target.element.webkitShowPlaybackTargetPicker === "function"
+			),
+			canSelectOutput,
+			canSelectInput,
+			canStartVoice: voice === "stopped" && !!adapter?.canStart(),
+			canPlay: !!(scope && this.#offer?.(scope)),
+		};
+	}
+	async refresh(): Promise<DeviceStatus> {
+		if (!this.#enabled) return "unavailable";
+		if (!visible()) return "unavailable";
+		const generation = ++this.#generation;
+		const previous = this.#entries;
+		this.#status = "loading";
+		this.#entries = [];
+		this.#childIds.clear();
+		this.#emit();
+		const win = view(this.#target);
+		try {
+			if (!navigator.mediaDevices?.enumerateDevices) {
+				this.#entries = [];
+				this.#status = "unsupported";
+				return this.#status;
+			}
+			const [rows, child] = await Promise.all([
+				navigator.mediaDevices.enumerateDevices(),
+				win && win !== window ? win.navigator.mediaDevices?.enumerateDevices?.().catch(() => []) : undefined,
+			]);
+			const outputs = child ?? (win === window ? rows : []);
+			if (generation !== this.#generation) return "stale";
+			if (!visible()) {
+				this.#status = "unavailable";
+				this.#entries = [];
+				return this.#status;
+			}
+			if (view(this.#target) === win)
+				for (const row of outputs) if (row.kind === "audiooutput" && row.deviceId) this.#childIds.add(row.deviceId);
+			const entries: Entry[] = [];
+			let hidden = false;
+			for (const row of rows) {
+				if (row.kind !== "audioinput" && row.kind !== "audiooutput") continue;
+				const id = row.deviceId;
+				if (!id) {
+					hidden = true;
+					continue;
+				}
+				const kind = row.kind === "audioinput" ? "input" : "output";
+				if (entries.some((item) => item.kind === kind && item.id === id)) continue;
+				const label = labelOf(row);
+				if (!label) hidden = true;
+				const display =
+					label ||
+					`${kind === "input" ? "Microphone" : "Speaker"} ${entries.filter((item) => item.kind === kind).length + 1}`;
+				const prior = previous.find((item) => item.kind === kind && item.id === id && item.label === display);
+				entries.push({
+					kind,
+					id,
+					handle: prior?.handle ?? crypto.randomUUID(),
+					label: display,
+				});
+			}
+			this.#entries = entries;
+			this.#status = hidden ? "hidden" : entries.length ? "ok" : "unavailable";
+		} catch (error) {
+			if (generation !== this.#generation) return "stale";
+			this.#entries = [];
+			this.#status = errorStatus(error);
+		} finally {
+			if (generation === this.#generation) this.#emit();
+		}
+		return this.#status;
+	}
+	#action(action: DeviceAction, scope?: DeviceScope, handle?: string) {
+		if (!this.#enabled) return;
+		const state = this.snapshot(scope);
+
+		const voice = this.#voice(scope),
+			version = voice?.version;
+		const row =
+			action === "input" && voice?.reset?.handle === handle
+				? voice?.reset
+				: this.#entries.find((item) => item.handle === handle && item.kind === action);
+		const target = this.#target;
+		const offer = this.#offer;
+		const play = action === "play" && scope ? offer?.(scope) : undefined;
+		if (
+			(action === "input" && (!voice || !state.canSelectInput || !row)) ||
+			(action === "start-voice" && (!voice || !state.canStartVoice)) ||
+			(action === "play" && !play) ||
+			(action === "picker" && !state.canPick) ||
+			(action === "output" && (!row || !state.canSelectOutput || !this.#childIds.has(row.id)))
+		)
+			return;
+		const life = this.#watch;
+		return async (event: Event): Promise<DeviceStatus> => {
+			if (!life || life.signal.aborted) return "stale";
+			if (!trusted(event)) return "gesture";
+			if (row && row !== voice?.reset && !this.#entries.some((item) => item.handle === row.handle)) return "stale";
+			try {
+				if (action === "play" && play) return offer === this.#offer && play(event) ? "requested" : "stale";
+				if ((action === "input" || action === "start-voice") && voice) {
+					if (this.#voice(scope) !== voice || voice.version !== version || voice.adapter.phase() !== "stopped")
+						return "stale";
+					if (action === "input" && row) {
+						if (!voice.adapter.canSelect() || !voice.adapter.select(row.id, event)) return "unavailable";
+						voice.selected = row.id || undefined;
+						voice.reset = row.id
+							? { kind: "input", id: "", label: "Use system default microphone", handle: crypto.randomUUID() }
+							: undefined;
+						voice.version++;
+						this.#emit();
+						return "requested";
+					}
+					return voice.adapter.canStart() && voice.adapter.start(event) ? "requested" : "unavailable";
+				}
+				if (!target || target !== this.#target || !view(target)) return "stale";
+				const { element } = target;
+				if (action === "picker" && element.webkitShowPlaybackTargetPicker && !element.disableRemotePlayback) {
+					element.webkitShowPlaybackTargetPicker();
+					return "requested";
+				}
+				if (action === "output" && row && this.#childIds.has(row.id)) {
+					if (this.#busy) return "busy";
+					this.#busy = true;
+					try {
+						await element.setSinkId(row.id);
+						if (
+							this.#target !== target ||
+							!view(target) ||
+							!this.#entries.some((item) => item.handle === row.handle)
+						)
+							return "stale";
+						this.#requested = { element, id: row.id };
+						this.#emit();
+						return "requested";
+					} finally {
+						this.#busy = false;
+					}
+				}
+				return "unavailable";
+			} catch (error) {
+				return errorStatus(error);
+			}
+		};
+	}
+	offer(action: DeviceAction, scope: DeviceScope, handle?: string) {
+		return this.#action(action, scope, handle);
+	}
+	activate(action: DeviceAction, event: Event, handle?: string, scope?: DeviceScope) {
+		return this.#action(action, scope, handle)?.(event) ?? Promise.resolve<DeviceStatus>("unavailable");
+	}
+	renderer(target?: Target) {
+		if (this.#target?.key === target?.key) return;
+		if (this.#target?.element !== target?.element) this.#requested = undefined;
+		this.#target = target;
+		this.#childIds.clear();
+		this.#emit();
+		if (target && this.#status !== "idle" && visible()) void this.refresh();
+	}
+	#port(signal: AbortSignal, current: () => boolean, kind: DeviceKind): DevicePort {
+		const usable = () => !signal.aborted && current();
+		const allowed = (action: DeviceAction) =>
+			kind === "input" ? action === "input" || action === "start-voice" : action === "output" || action === "picker";
+		const port = Object.assign(new EventTarget(), {
+			snapshot: (scope?: DeviceScope): DeviceSnapshot => {
+				const live = usable();
+				const state = this.snapshot(kind === "input" && live ? scope : undefined);
+				return {
+					...state,
+					status: live ? state.status : "stale",
+					devices: live ? state.devices.filter((row) => row.kind === kind) : [],
+					canPick: live && kind === "output" && state.canPick,
+					canSelectOutput: live && kind === "output" && state.canSelectOutput,
+					canPlay: false,
+				};
+			},
+			refresh: () => (usable() ? this.refresh() : Promise.resolve<DeviceStatus>("stale")),
+			offer: (action: DeviceAction, scope: DeviceScope, handle?: string) => {
+				const run = usable() && allowed(action) ? this.offer(action, scope, handle) : undefined;
+				return run ? (event: Event) => (usable() ? run(event) : Promise.resolve<DeviceStatus>("stale")) : undefined;
+			},
+			activate: (action: DeviceAction, event: Event, handle?: string, scope?: DeviceScope) =>
+				usable() && allowed(action)
+					? this.activate(action, event, handle, scope)
+					: Promise.resolve<DeviceStatus>("stale"),
+		});
+		this.addEventListener("change", () => port.dispatchEvent(new Event("change")), { signal });
+		return port;
+	}
+	provider(signal: AbortSignal, current: () => boolean): ProviderDevices {
+		return Object.assign(this.#port(signal, current, "input"), {
+			attachVoice: (adapter: VoiceDevices, owner: AbortSignal) => {
+				if (!current() || signal.aborted || owner.aborted) return;
+				const record: Voice = { adapter, version: 0 };
+				this.#voices.add(record);
+				AbortSignal.any([signal, owner]).addEventListener(
+					"abort",
+					() => {
+						this.#voices.delete(record);
+						this.#emit();
+					},
+					{ once: true },
+				);
+				this.#emit();
+			},
+			changed: (scope: DeviceScope) => {
+				const record = this.#voice(scope);
+				if (!record || signal.aborted || !current()) return;
+				record.version++;
+				this.#emit();
+			},
+			captured: (scope: DeviceScope, deviceId?: string) => {
+				const record = this.#voice(scope);
+				if (!record || signal.aborted || !current()) return;
+				record.captured = deviceId || undefined;
+				record.version++;
+				this.#emit();
+				void this.refresh();
+			},
+		});
+	}
+	client(signal: AbortSignal, current: () => boolean, prepare: () => void): ClientDevices {
+		return Object.assign(this.#port(signal, current, "output"), {
+			prepare: (event: Event) => {
+				if (signal.aborted || !current()) return Promise.resolve<DeviceStatus>("stale");
+				if (!trusted(event)) return Promise.resolve<DeviceStatus>("gesture");
+				prepare();
+				return this.refresh();
+			},
+			attachPlayer: (offer: Offer, owner: AbortSignal) => {
+				if (!current() || signal.aborted || owner.aborted || this.#offer) return;
+				this.#offer = offer;
+				AbortSignal.any([signal, owner]).addEventListener(
+					"abort",
+					() => {
+						if (this.#offer === offer) {
+							this.#offer = undefined;
+							this.#emit();
+						}
+					},
+					{ once: true },
+				);
+				this.#emit();
+			},
+		});
+	}
+}

@@ -1,5 +1,6 @@
 import type { OutputLease } from "./contract.web.ts";
 import { NativeControls } from "./controls.ts";
+import type { DeviceHub } from "./devices.ts";
 import { diag } from "./diagnostics.ts";
 import type { Driver, DriverCommand, DriverEventName, Item, Selection, Snapshot } from "./driver-contract.ts";
 import { sessionInterrupted } from "./hold.ts";
@@ -39,9 +40,15 @@ const visible = () => document.visibilityState === "visible";
 const interrupted = (ctx?: AudioContext) => sessionInterrupted() || String(ctx?.state) === "interrupted";
 const activeGesture = () => visible() && navigator.userActivation?.isActive !== false;
 
-export function createDriver(signal: AbortSignal, current: () => boolean, frame = NativeFrame.create()) {
-	const player = new Transport(signal, current, frame);
+export function createDriver(
+	signal: AbortSignal,
+	current: () => boolean,
+	frame = NativeFrame.create(),
+	devices?: DeviceHub,
+) {
+	const player = new Transport(signal, current, frame, devices);
 	const client = Object.assign(player.events, {
+		...(devices ? { devices: devices.client(signal, current, () => player.prepare()) } : {}),
 		signal,
 		snapshot: () => player.snapshot(),
 		dispatch: (command: DriverCommand) => player.dispatch(command),
@@ -61,7 +68,9 @@ class Transport {
 	#pending?: AbortController;
 	#lease?: AbortController;
 	#return?: { track: Track; session: ReturnType<typeof session>; mode?: string };
-	constructor(signal: AbortSignal, current: () => boolean, frame?: NativeFrame) {
+	readonly #devices?: DeviceHub;
+	constructor(signal: AbortSignal, current: () => boolean, frame?: NativeFrame, devices?: DeviceHub) {
+		this.#devices = devices;
 		this.#frame = frame;
 		this.#live = () => !signal.aborted && !!frame && !frame.signal.aborted && current();
 		signal.addEventListener(
@@ -122,6 +131,18 @@ class Transport {
 				transfer,
 			);
 		} else this.#controls.dispose();
+		const output = this.#output;
+		this.#devices?.renderer(
+			output && track && s.phase === "playing"
+				? {
+						key: track.key,
+						element: output.element,
+						shared: !!output.shared,
+						current: () =>
+							this.#live() && this.#track === track && !track.stream.signal.aborted && track.phase === "playing",
+					}
+				: undefined,
+		);
 		const previous = this.#last;
 		this.#last = s;
 		this.#announce("change", s);
@@ -457,15 +478,16 @@ class Transport {
 			direction === "next" ? { current, previous: track.items.current } : { current, next: track.items.current };
 		return this.#select(items, 0, track.phase === "playing" || track.phase === "loading", false);
 	}
+	prepare() {
+		if (!this.#live() || !this.#ready || this.#output || this.#lease || !activeGesture()) return;
+		const element = this.#frame?.createAudio();
+		if (element) this.#output = { element };
+	}
 	#select(items: Selection, position: number, play: boolean, first: boolean) {
 		if (!this.#ready || !this.#frame || !Number.isFinite(position) || position < 0 || !valid(items.current))
 			return false;
-		if (!this.#output) {
-			if (!activeGesture() || this.#lease) return false;
-			const element = this.#frame.createAudio();
-			if (!element) return false;
-			this.#output = { element };
-		}
+		this.prepare();
+		if (!this.#output) return false;
 		const shared = this.#output.shared;
 		if (play && (interrupted(shared?.context) || (shared && shared.context.state !== "running"))) return false;
 		if (first && !visible() && !shared) return false;

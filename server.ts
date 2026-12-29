@@ -8,6 +8,7 @@ import {
 	type SwitchProjection,
 } from "@earendil-works/pi-roam/v1/server";
 import { declare } from "./debug-server.ts";
+import { serveDevices } from "./device-chat-server.ts";
 import { distributionURL } from "./distribution.ts";
 import { type Source, Sources } from "./sources.ts";
 import { allowNative } from "./stream-http.ts";
@@ -71,6 +72,7 @@ export function eligible(list: SourcesListing, ids: readonly string[], absent = 
 }
 export default defineFacet((host, self) => {
 	declare(host, self);
+	serveDevices(host);
 	allowNative(host);
 	host.serve(
 		Sources,

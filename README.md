@@ -17,6 +17,16 @@ This distribution trusts the administrator’s installation of reviewed, exact c
 
 These checks isolate cooperative plugins at the API boundary; they are not a sandbox against arbitrary JavaScript sharing the page. Only matching Git coordinates are sent to signed-in people. No media goes through the server.
 
+## Audio devices
+
+Ask for “Set up audio” in a personal conversation. The `audio_devices` tool displays a control in that conversation. **Set up audio** checks what the browser exposes without asking for microphone access. **Refresh devices** checks again. After discovery, Audio also refreshes on device changes and return to the page. Device names may be hidden until you choose to start Voice. Opening the music controls can prepare a player. It never starts capture or requires speaker access to play.
+
+- Ask for a list to share the browser’s friendly names and temporary handles with this chat. Names can persist in the transcript. The browser identifiers stay in the tab. A new list replaces earlier handles. Only the current card in the authorized conversation can act. A second tab in the same conversation disables requests.
+- Choose a microphone before starting Voice. **Use system default microphone** clears a staged choice. Start and Play require a tap and the respective adapter’s existing authority. Muting does not release the microphone for switching.
+- A direct player can request an output only when the browser exposes it to both the main page and the playing element. Use **System playback destinations** when available. A request is not proof of a physical route. Shared playback uses the system audio controls.
+
+`device-contract.ts` describes the optional adapter ports. Listen for `change` and read `snapshot()` again. The main window owns discovery and control. The frame still owns the streaming element because its narrowly scoped service worker handles only requests from a controlled document. The driver never installs a worker over the app.
+
 ## Adapter contract
 
 `contract.web.ts` defines the public structural types. An adapter may declare these locally so Audio remains optional. Both roles must independently verify Audio’s exact HTTPS commit and manager identity, including on reconnect. Audio pins neither role in its code.

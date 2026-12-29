@@ -8,10 +8,11 @@ import {
 	type ProviderPort,
 	providerInbox,
 } from "./contract.web.ts";
+import type { DeviceHub } from "./devices.ts";
 import { audio } from "./plugin.ts";
 import { route } from "./route.ts";
 
-export type Selection = { provider?: string; client: string; allowed: () => boolean };
+export type Selection = { provider?: string; client?: string; allowed: () => boolean };
 export function offers() {
 	const tables = new WeakMap<object, Map<string, object>>();
 	return {
@@ -37,7 +38,7 @@ export function offers() {
 		},
 	};
 }
-export function registerRoutes(host: FacetHost<PiRoamPrincipal>) {
+export function registerRoutes(host: FacetHost<PiRoamPrincipal>, devices?: DeviceHub) {
 	const providers = offers(),
 		clients = offers();
 	host.serve(AudioProviders, providers);
@@ -68,28 +69,28 @@ export function registerRoutes(host: FacetHost<PiRoamPrincipal>) {
 			const pair = selection;
 			if (!pair) return;
 			const output = pair.provider ? outputs.get(pair.provider) : undefined,
-				input = inputs.get(pair.client);
+				input = pair.client ? inputs.get(pair.client) : undefined;
 			const from = pair.provider ? providers.read(p.value)?.get(pair.provider) : undefined,
-				to = clients.read(c.value)?.get(pair.client);
-			if ((pair.provider && (!output || !from)) || !input || !to || from === to) return;
+				to = pair.client ? clients.read(c.value)?.get(pair.client) : undefined;
+			if ((pair.provider && (!output || !from)) || (pair.client && (!input || !to)) || from === to) return;
 			const current = () =>
 				selection === pair &&
 				pair.allowed() &&
 				(pair.provider
 					? providers.read(p.value)?.get(pair.provider) === from
 					: providers.read(p.value)?.size === 0) &&
-				clients.read(c.value)?.get(pair.client) === to;
+				(pair.client ? clients.read(c.value)?.get(pair.client) === to : clients.read(c.value)?.size === 0);
 			if (!current()) return;
-			const session = route(from ?? Object.freeze({}), to, current);
+			const session = route(from ?? Object.freeze({}), to ?? Object.freeze({}), current, devices);
 			output?.set(session.provider);
-			input.set(session.client);
+			input?.set(session.client);
 			active = {
 				current,
 				close: session.close,
 				clear() {
 					session.close();
 					output?.set(undefined);
-					input.set(undefined);
+					input?.set(undefined);
 				},
 			};
 		}

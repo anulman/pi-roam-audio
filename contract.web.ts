@@ -1,3 +1,4 @@
+import type { ProviderDevices } from "./device-contract.ts";
 import type { DriverPort } from "./driver-contract.ts";
 import type { PlaybackClient } from "./mixer.web.ts";
 import { audio } from "./plugin.ts";
@@ -68,6 +69,7 @@ export interface OutputLease {
 	cancel(): void;
 }
 export interface Participant {
+	readonly devices?: ProviderDevices;
 	begin(): OutputLease | undefined;
 }
 export interface ProviderPort {

@@ -1,15 +1,17 @@
 {
 	"name": "pi-audio",
-	"version": "0.8.0",
+	"version": "0.9.0",
 	"private": true,
 	"license": "MIT",
 	"type": "module",
 	"exports": {
 		"./driver-contract": "./driver-contract.ts",
 		"./contract.web": "./contract.web.ts",
-		"./mixer.web": "./mixer.web.ts"
+		"./mixer.web": "./mixer.web.ts",
+		"./device-contract": "./device-contract.ts"
 	},
 	"files": [
+		"*.tsx",
 		"*.ts",
 		"plugin.json",
 		"THIRD-PARTY-NOTICES.md",
@@ -32,7 +34,7 @@
 	"scripts": {
 		"check": "tsc -p . && biome check --error-on-warnings . && pi-roam plugin check .",
 		"test": "node --import @earendil-works/pi-roam/v1/testing/register --test test/*.test.mjs",
-		"test:tear": "tear test test/lease.tear.ts --runs 150 --seed 31 && tear test test/seek.tear.ts --runs 200 --seed 93 && tear test test/hold.tear.ts --runs 200 --seed 66 && tear test test/muted.tear.ts --runs 400 --seed 135 && tear test test/mixer.tear.ts --runs 500 --seed 44 && tear test test/route.tear.ts --runs 250 --seed 29 && tear test test/request.tear.ts --runs 300 --seed 75 && tear test test/stream.tear.ts --runs 300 --seed 842 && tear test test/transport.tear.ts --seed 514 --runs 400 && tear test test/driver.tear.ts --runs 500 --seed 135 && tear test test/native-ipc.tear.ts --runs 500 --seed 135 && tear test test/native.tear.ts --seed 219 --runs 400"
+		"test:tear": "tear test test/lease.tear.ts --runs 150 --seed 31 && tear test test/seek.tear.ts --runs 200 --seed 93 && tear test test/hold.tear.ts --runs 200 --seed 66 && tear test test/muted.tear.ts --runs 400 --seed 135 && tear test test/mixer.tear.ts --runs 500 --seed 44 && tear test test/route.tear.ts --runs 250 --seed 29 && tear test test/request.tear.ts --runs 300 --seed 75 && tear test test/stream.tear.ts --runs 300 --seed 842 && tear test test/transport.tear.ts --seed 514 --runs 400 && tear test test/driver.tear.ts --runs 500 --seed 135 && tear test test/native-ipc.tear.ts --runs 500 --seed 135 && tear test test/native.tear.ts --seed 219 --runs 400 && tear test test/devices.tear.ts --runs 400 --seed 841 && tear test test/device-chat.tear.ts --runs 500 --seed 92242"
 	},
 	"keywords": [
 		"pi-roam-plugin"

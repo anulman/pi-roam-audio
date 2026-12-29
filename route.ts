@@ -1,10 +1,12 @@
 import type { AudioClient, ClientPort, Participant, ProviderPort } from "./contract.web.ts";
 import { createCoordinator } from "./coordinator.ts";
+import type { DeviceHub } from "./devices.ts";
 import { createDriver } from "./driver.ts";
 import type { PlaybackClient } from "./mixer.web.ts";
 import { createPlaybackParticipants } from "./participants.ts";
 
-export function route(providerKey: object, clientKey: object, current: () => boolean) {
+export function route(providerKey: object, clientKey: object, current: () => boolean, devices?: DeviceHub) {
+	const life = new AbortController();
 	let open = true;
 	let driver: ReturnType<typeof createDriver> | undefined;
 	let binding: AbortController | undefined;
@@ -32,6 +34,7 @@ export function route(providerKey: object, clientKey: object, current: () => boo
 		return binding.signal;
 	}
 	const participant: Participant = {
+		...(devices ? { devices: devices.provider(life.signal, live) } : {}),
 		begin() {
 			if (!live() || !binding) return;
 			if (driver) return driver.begin();
@@ -46,7 +49,7 @@ export function route(providerKey: object, clientKey: object, current: () => boo
 		driver(key, permission) {
 			const signal = bind(key, permission);
 			if (!signal) return;
-			driver = createDriver(signal, live);
+			driver = createDriver(signal, live, undefined, devices);
 			return driver.client;
 		},
 		client: (key, receiver, permission) => bind(key, permission, receiver),
@@ -57,6 +60,7 @@ export function route(providerKey: object, clientKey: object, current: () => boo
 		client,
 		close() {
 			open = false;
+			life.abort();
 			disconnect();
 			files.dispose();
 			frames.dispose();
