@@ -1,0 +1,39 @@
+{
+	"name": "pi-audio",
+	"version": "0.2.0",
+	"private": true,
+	"license": "MIT",
+	"type": "module",
+	"exports": {
+		"./contract.web": "./contract.web.ts",
+		"./mixer.web": "./mixer.web.ts"
+	},
+	"files": [
+		"*.ts",
+		"plugin.json",
+		"THIRD-PARTY-NOTICES.md",
+		"tsconfig.json"
+	],
+	"engines": {
+		"node": ">=26.15.1"
+	},
+	"peerDependencies": {
+		"@earendil-works/pi-roam": "^1.12.0"
+	},
+	"devDependencies": {
+		"@anomaly/tear": "0.4.0",
+		"@earendil-works/pi-roam": "1.12.0",
+		"@biomejs/biome": "2.3.5",
+		"typescript": "6.0.3",
+		"@types/node": "22.19.19"
+	},
+	"scripts": {
+		"check": "tsc -p . && biome check --error-on-warnings . && pi-roam plugin check .",
+		"test": "node --import @earendil-works/pi-roam/v1/testing/register --test test/*.test.mjs",
+		"test:tear": "tear test test/lease.tear.ts --runs 150 --seed 31 && tear test test/seek.tear.ts --runs 200 --seed 93 && tear test test/hold.tear.ts --runs 200 --seed 66 && tear test test/muted.tear.ts --runs 400 --seed 135 && tear test test/mixer.tear.ts --runs 500 --seed 44"
+	},
+	"keywords": [
+		"pi-roam-plugin"
+	],
+	"description": "Optional shared browser playback for compatible, opted-in plugins during Voice mode."
+}
