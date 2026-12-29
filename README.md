@@ -4,13 +4,21 @@ An optional, page-local playback mixer for [Pi Roam](https://github.com/earendil
 
 ## Install from GitHub
 
-Tested against Pi Roam 1.12.0. Use **Plugins → Add plugin** with the URL below, or run:
+Tested against Pi Roam 1.12.0. Use **Plugins → Add plugin** with `https://github.com/anulman/pi-roam-audio@` followed by the **full 40-character commit SHA** approved by the Voice fork. The fork checks the HTTPS source and commit. A tag, branch, unpinned URL or different commit is not sufficient.
+
+To look up the release commit, run:
 
 ```sh
-pi-roam plugin install https://github.com/anulman/pi-roam-audio@v0.2.0
+git ls-remote https://github.com/anulman/pi-roam-audio refs/tags/v0.2.0
 ```
 
-Use a full commit SHA instead of `v0.2.0` to pin the exact source. Review the source before installing and follow Pi Roam’s prompts to apply it. This is a Git distribution, not an npm release.
+Check the result against the approved commit in the Voice fork before installing. For the CLI, set `AUDIO_SHA` to that full commit and run:
+
+```sh
+pi-roam plugin install "https://github.com/anulman/pi-roam-audio@${AUDIO_SHA:?Set AUDIO_SHA first}"
+```
+
+Review the source before installing and follow Pi Roam’s prompts to apply it. This is a Git distribution, not an npm release.
 
 - Stock Voice does not provide the required output hook. The Voice build must support `badlogic.voice.output-participant` v1 and recognize this Git source. A folder install or differently named fork has a different contributor identity.
 - There is no public Music client in this release. The file adapter only selects a single untyped `anulman.music` contributor. Other contributors do not receive playback access. No generic PCM clients are approved by default.
