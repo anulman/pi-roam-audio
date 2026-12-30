@@ -83,8 +83,9 @@ export class Playlist extends EventTarget {
 		this.#speech = active;
 		this.dispatchEvent(new Event("voice"));
 	}
-	get policy() {
-		return this.#speech ? { ahead: 0.145, refill: 0.12 } : { ahead: 0.34, refill: 0.27 };
+	policy(at: number) {
+		if (!this.#speech) return { ahead: 0.34, refill: 0.27 };
+		return at < 0.1 ? { ahead: 0.142, refill: 0.132 } : { ahead: 0.124, refill: 0.11 };
 	}
 	#current?: MediaFile;
 	#slots = new Map<MediaFile, Slot>();
@@ -219,7 +220,7 @@ async function pump(
 				if (source.readyState === "open") source.endOfStream();
 				return;
 			}
-			const policy = playlist.policy;
+			const policy = playlist.policy(now);
 			if (end - now >= (level ? policy.ahead : audio.paused ? 0.6 : 4)) {
 				priming = false;
 				if (audio.paused) track.reset();
