@@ -64,7 +64,11 @@ export interface AudioClient {
 }
 
 export interface OutputLease {
-	attach(context: AudioContext, mutedPlayback?: () => AbortSignal | undefined): void;
+	attach(
+		context: AudioContext,
+		mutedPlayback?: () => AbortSignal | undefined,
+		mutedSession?: () => object | undefined,
+	): void;
 	attached?(): AbortSignal | undefined;
 	beforeResume(explicit: boolean): boolean;
 	cancel(): void;

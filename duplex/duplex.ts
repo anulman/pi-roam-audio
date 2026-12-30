@@ -104,7 +104,10 @@ export class HeadsetDuplex {
 			session.addEventListener(
 				"statechange",
 				() => {
-					if (session.state !== "active" || session.type !== (this.#pending?.playback ? "playback" : "auto"))
+					if (
+						(session.state !== "active" && !(this.#pending?.playback && session.state === "interrupted")) ||
+						session.type !== (this.#pending?.playback ? "playback" : "auto")
+					)
 						this.cancel();
 				},
 				options,
@@ -203,13 +206,15 @@ export function keepDuplex(
 					!lease?.aborted &&
 					track.readyState === "live" &&
 					track.enabled &&
-					(headset ? !("state" in session) : !!lease && session.state === "active" && !track.muted)
+					(headset
+						? !("state" in session)
+						: !!lease && ((session.state === "active" && !track.muted) || session.state === "interrupted"))
 				);
 			} catch {
 				return false;
 			}
 		};
-		if (!valid()) return;
+		if (session.state === "interrupted" || !valid()) return;
 		const { signal } = lifetime;
 		lease?.addEventListener("abort", end, { signal });
 		session.addEventListener(

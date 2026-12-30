@@ -1,0 +1,200 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { muted } from "./interruption-fixture.mjs";
+
+for (const mode of ["voice", "playing", "paused"])
+	for (const hardware of [false, true])
+		test(`external video relinquishes focus, hidden muted ${mode}, headset=${hardware}`, async (t) => {
+			const f = await muted(mode, hardware);
+			t.after(f.close);
+			const lease = f.system.attached();
+			assert(lease);
+			const policy = f.session.type;
+			const before = f.log.slice();
+			f.interrupt();
+			assert.equal(f.client.snapshot().prepared, false);
+			f.stale({});
+			f.release();
+			assert(f.system.attached() === lease && !lease.aborted);
+			assert.equal(f.session.type, policy);
+			assert.equal(f.client.snapshot().prepared, true);
+			if (mode === "playing") f.native();
+			assert.equal(f.client.snapshot().phase, mode === "voice" ? "idle" : mode);
+			assert.equal(f.el.currentTime, mode === "voice" ? 0 : 34);
+			assert.equal(f.el.paused, mode !== "playing");
+			assert.deepEqual(f.log, before);
+			f.stale({});
+			assert(f.duplex.muted && !f.duplex.inputRequested);
+			assert.deepEqual(
+				f.events.filter((x) => x === "input" || x === "capture"),
+				["capture"],
+			);
+			assert.equal(f.processors.length, 2);
+			assert.equal(document.visibilityState, "hidden");
+		});
+for (const event of [
+	"pause",
+	"stop",
+	"seek",
+	"previous",
+	"next",
+	"room",
+	"track",
+	"voice",
+	"share",
+	"lock",
+	"revoke",
+	"closed",
+	"pagehide",
+	"metadata",
+	"inactive",
+	"takeover",
+	"only-running",
+	"suspension",
+	"early-pause",
+	"hardware",
+])
+	test(`no resurrection: ${event}`, async (t) => {
+		const f = await muted("playing", event === "hardware");
+		t.after(f.close);
+		if (event === "early-pause") f.paused();
+		if (event === "suspension") f.transition("suspended");
+		else f.interrupt();
+		switch (event) {
+			case "pause":
+			case "stop":
+				f.action(event);
+				break;
+			case "seek":
+				f.action("seekto", { seekTime: 90 });
+				break;
+			case "previous":
+			case "next":
+				f.action(`${event}track`);
+				break;
+			case "room":
+				f.room.online = false;
+				f.duplex.dispatch({ type: "disconnect", forbidden: true });
+				f.room.online = true;
+				break;
+			case "track":
+				f.tap.stop();
+				f.tap.dispatchEvent(new Event("ended"));
+				break;
+			case "voice":
+				f.voice.abort();
+				break;
+			case "share":
+				f.client.dispatch({ ...f.settings, shared: false });
+				break;
+			case "lock":
+				f.client.dispatch({ ...f.settings, lock: false });
+				break;
+			case "revoke":
+				f.grant.abort();
+				break;
+			case "closed":
+				f.transition("closed");
+				break;
+			case "pagehide":
+				window.dispatchEvent(new Event("pagehide"));
+				break;
+			case "metadata":
+				f.media.metadata = { title: "video" };
+				break;
+			case "inactive":
+				f.transition("inactive", f.session);
+				break;
+			case "takeover":
+				f.session.type = "ambient";
+				break;
+			case "hardware":
+				f.action("togglemicrophone", { isActivating: true });
+				f.action("pause");
+				break;
+		}
+		f.visibility("visible");
+		f.release();
+		if (event !== "only-running" && f.el.src) f.native();
+		f.stale({});
+		assert(f.el.paused);
+		assert.notEqual(f.client.snapshot().phase, "playing");
+		assert.equal(f.log.filter((x) => x === "play").length, 1);
+		assert.deepEqual(
+			f.events.filter((x) => x === "input" || x === "capture"),
+			["capture"],
+		);
+		assert.equal(f.processors.length, 2);
+	});
+for (const hardware of [false, true])
+	test(`physical track silenced during OS interruption never opens input, headset=${hardware}`, async (t) => {
+		const f = await muted("playing", hardware);
+		t.after(f.close);
+		f.interrupt();
+		f.tap.muted = true;
+		f.tap.dispatchEvent(new Event("mute"));
+		navigator.mediaDevices.dispatchEvent(new Event("devicechange"));
+		f.tap.muted = false;
+		f.tap.dispatchEvent(new Event("unmute"));
+		f.release();
+		f.native();
+		f.stale({});
+		assert.equal(f.client.snapshot().phase, "playing");
+		assert.equal(f.processors.length, 2);
+		assert(f.duplex.muted && !f.duplex.inputRequested);
+		assert.deepEqual(
+			f.events.filter((x) => x === "input" || x === "capture"),
+			["capture"],
+		);
+	});
+for (const event of ["session-only", "clock-first", "paused-no-track-play", "no-resume", "explicit-stop"])
+	test(`handoff order ${event}`, async (t) => {
+		const f = await muted(event === "paused-no-track-play" ? "paused" : "playing");
+		t.after(f.close);
+		if (event === "clock-first") f.transition("interrupted");
+		f.transition("interrupted", f.session);
+		if (event === "explicit-stop") f.action("stop");
+		if (event === "no-resume") f.paused();
+		if (event === "clock-first") f.transition("running");
+		f.transition("active", f.session);
+		if (event === "paused-no-track-play") f.native();
+		assert.equal(f.el.paused, !["session-only", "clock-first"].includes(event));
+		assert.equal(f.log.filter((x) => x === "play").length, 1);
+		assert(f.duplex.muted);
+	});
+for (const loss of ["disconnect", "ended", "replacement", "denied"])
+	test(`Voice cannot inherit a lost muted lease: ${loss}`, async (t) => {
+		const f = await muted("voice");
+		t.after(f.close);
+		f.interrupt();
+		if (loss === "disconnect") f.duplex.dispatch({ type: "disconnect", forbidden: false });
+		if (loss === "ended") f.tap.stop();
+		if (loss === "replacement")
+			navigator.audioSession = Object.assign(new EventTarget(), { type: "play-and-record", state: "active" });
+		if (loss === "denied") f.duplex.dispatch({ type: "deny" });
+		f.release();
+		assert(!f.system.attached());
+		assert(!f.client.snapshot().prepared);
+		assert(f.duplex.muted);
+	});
+for (const hardware of [false, true])
+	test(`only explicit ${hardware ? "headset" : "composer"} activation reopens the input processor after focus returns`, async (t) => {
+		const f = await muted("voice", hardware);
+		t.after(f.close);
+		f.interrupt();
+		f.release();
+		const sample = { inputBuffer: { getChannelData: () => new Float32Array([0]), sampleRate: 48000 } };
+		f.stale(sample);
+		assert(f.duplex.muted);
+		if (hardware) f.action("togglemicrophone", { isActivating: true });
+		else f.duplex.dispatch({ type: "mute", muted: false });
+		assert.equal(f.processors.length, 3);
+		f.stale(sample);
+		assert(f.duplex.muted);
+		f.processors.at(-1).onaudioprocess(sample);
+		assert(!f.duplex.muted);
+		assert.deepEqual(
+			f.events.filter((x) => x === "input" || x === "capture"),
+			["capture", "input"],
+		);
+	});

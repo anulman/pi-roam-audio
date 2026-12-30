@@ -11,7 +11,11 @@ import { liveStart, session, startRequests } from "./request.ts";
 import type { AudioMix } from "./system.ts";
 import { Top } from "./top.ts";
 
-type VoiceLease = { lease: AbortController; muted?: () => AbortSignal | undefined };
+type VoiceLease = {
+	lease: AbortController;
+	muted?: () => AbortSignal | undefined;
+	mutedSession?: () => object | undefined;
+};
 type Policy = Extract<DriverCommand, { type: "configure" }>;
 type Output = {
 	element: HTMLAudioElement;
@@ -74,6 +78,7 @@ class Transport {
 	#output?: Output;
 	#track?: Track;
 	#pending?: AbortController;
+	#continuation?: { track: Track; proof: object };
 	#lease?: AbortController;
 	#return?: { track: Track; session: ReturnType<typeof session>; mode?: string; timely: () => boolean };
 	readonly #devices?: DeviceHub;
@@ -104,7 +109,8 @@ class Transport {
 			position: item?.position ?? 0,
 			duration: item?.duration ?? 0,
 			seekable: !!item && item.duration > 0 && !item.stream.signal.aborted,
-			prepared: !!this.#voice && this.#ready && this.#live() && context?.state === "running",
+			prepared:
+				!!this.#voice && this.#ready && this.#live() && context?.state === "running" && !sessionInterrupted(),
 			gain: context?.state === "running" ? this.#output?.shared?.target : undefined,
 		});
 	}
@@ -168,6 +174,7 @@ class Transport {
 		this.#emit();
 	}
 	#cancel() {
+		this.#continuation = undefined;
 		this.#return = undefined;
 		const pending = this.#pending;
 		this.#pending = undefined;
@@ -232,6 +239,7 @@ class Transport {
 		this.#top?.queue?.voice(true);
 		const detach = () => {
 			if (this.#voice !== voice) return;
+			if (this.#continuation) this.#pause("paused");
 			this.#voice = undefined;
 			voice.lease.abort();
 			if (!this.#track || this.#track.stream.signal.aborted) return this.#release();
@@ -250,12 +258,13 @@ class Transport {
 				attached: () => (this.#voice === voice ? voice.lease.signal : undefined),
 				beforeResume: (explicit) =>
 					!interrupted(retained.context) && (explicit ? visible() : retained.context.state === "running"),
-				attach: (context, proof) => {
+				attach: (context, proof, mutedSession) => {
 					if (context !== retained.context || !this.#live() || !visible() || this.#voice !== voice)
 						return detach();
 					this.#level();
 					this.#emit();
 					voice.muted = proof;
+					voice.mutedSession = mutedSession;
 				},
 			};
 		}
@@ -266,6 +275,7 @@ class Transport {
 		let context: AudioContext | undefined;
 		let bound = false;
 		let firstRunning = false;
+		let interruptedOwner: object | undefined;
 		const cancel = () => {
 			if (this.#lease === lease) this.#release();
 		};
@@ -327,13 +337,34 @@ class Transport {
 							? "audio.lease.closed"
 							: "audio.lease.suspended",
 			);
-			if (!this.#live() || hard || context.state === "closed") return cancel();
+			if (!this.#live() || context.state === "closed") return cancel();
+			const proof = this.#voice?.mutedSession?.();
+			if (interruptedOwner && (interruptedOwner !== proof || session()?.state === "inactive")) return cancel();
+			if (this.#continuation && !this.#controls.owns(this.#continuation.track.key)) this.#pause("paused");
+			if (hard) {
+				this.#return = undefined;
+				if (!bound || !proof || this.#pending) return cancel();
+				interruptedOwner = proof;
+				const track = this.#track;
+				if (track?.phase === "playing") {
+					if (!this.#controls.owns(track.key)) {
+						this.#pause("paused");
+						return;
+					}
+					this.#continuation = { track, proof };
+					this.#phase(track, "suspended");
+				} else this.#emit();
+				return;
+			}
+			interruptedOwner = undefined;
 			if (!running) {
 				if (!bound) {
 					if (firstRunning) cancel();
 					return;
 				}
-				if (this.#track) this.#pause("suspended");
+				if (this.#track) {
+					if (this.#track.phase !== "paused") this.#pause("suspended");
+				} else if (proof) this.#emit();
 				else cancel();
 				return;
 			}
@@ -342,6 +373,10 @@ class Transport {
 				diag("audio.first-running");
 			}
 			if (!bound) return bind();
+			if (this.#continuation && !element.paused) {
+				this.#nativeReturn(this.#continuation.track, element);
+				return;
+			}
 			const intent = this.#return;
 			this.#return = undefined;
 			if (
@@ -374,11 +409,12 @@ class Transport {
 				!context ||
 				signal.aborted ||
 				(!interrupted(context) && (explicit ? visible() : context.state === "running")),
-			attach: (ctx, proof) => {
+			attach: (ctx, proof, mutedSession) => {
 				if (signal.aborted || context) return;
 				if (!visible() || !this.#live()) return detach();
 				context = ctx;
 				voice.muted = proof;
+				voice.mutedSession = mutedSession;
 
 				context.addEventListener("statechange", state, { signal });
 				session()?.addEventListener?.(
@@ -505,6 +541,25 @@ class Transport {
 			return false;
 		}
 	}
+	#nativeReturn(track: Track, element: HTMLAudioElement) {
+		const held = this.#continuation;
+		this.#continuation = undefined;
+		const context = this.#output?.shared?.context;
+		if (
+			held?.track === track &&
+			this.#track === track &&
+			this.#live() &&
+			!track.stream.signal.aborted &&
+			this.#voice?.mutedSession?.() === held.proof &&
+			this.#controls.owns(track.key) &&
+			session()?.state === "active" &&
+			context?.state === "running" &&
+			!element.paused &&
+			!element.ended
+		) {
+			this.#phase(track, "playing");
+		} else element.pause();
+	}
 	#listen(track: Track, element: HTMLAudioElement, url: string) {
 		const on = (name: string, handler: () => void) =>
 			element.addEventListener(
@@ -540,7 +595,7 @@ class Transport {
 			if (element.paused && !element.ended && (track.phase === "playing" || this.#pending)) this.#pause("paused");
 		});
 		on("play", () => {
-			if (!this.#pending && track.phase !== "playing") element.pause();
+			if (!this.#pending && track.phase !== "playing") this.#nativeReturn(track, element);
 		});
 		on("ended", () => {
 			if (!element.ended || track.phase !== "playing") return;
@@ -607,11 +662,15 @@ class Transport {
 	dispatch(command: DriverCommand): boolean {
 		if (!this.#live()) return false;
 		const track = this.#track;
+		if (this.#continuation && command.type !== "configure" && command.type !== "queue") this.#pause("paused");
 		switch (command.type) {
 			case "configure": {
 				const old = this.#policy;
 				this.#policy = { ...command };
-				if (!command.lock) this.#return = undefined;
+				if (!command.lock) {
+					this.#return = undefined;
+					if (this.#continuation) this.#pause("paused");
+				}
 				if (!!command.ranges !== !!old.ranges) {
 					this.#release();
 				} else if (old.shared && !command.shared && this.#lease) this.#release();

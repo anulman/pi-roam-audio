@@ -1,5 +1,5 @@
 import type { VoiceSystem } from "../system.ts";
-import { HeadsetDuplex, keepDuplex, requestDuplex } from "./duplex.ts";
+import { currentPolicy, HeadsetDuplex, keepDuplex, requestDuplex } from "./duplex.ts";
 import type { DuplexClient, DuplexCommand, DuplexDriver } from "./duplex-contract.ts";
 import { DuplexTransition } from "./duplex-transition.ts";
 import { available, HeadsetActivation, observeMicrophone } from "./microphone.ts";
@@ -108,8 +108,10 @@ class Duplex implements DuplexDriver {
 			case "return":
 				return this.#activation.rejoin();
 			case "deny":
+				this.#continuity = undefined;
 				return this.#cancelReturn();
 			case "disconnect":
+				this.#continuity = undefined;
 				if (this.#client.transport().owner && this.#deviceMuted && this.#activation.pending) {
 					this.#client.trace()("voice.activate.wait-room");
 					if (this.#joining) this.#disconnectInput();
@@ -136,6 +138,7 @@ class Duplex implements DuplexDriver {
 	/** The microphone is muted (each start begins unmuted). */
 	#muted = false;
 	#deviceMuted = false;
+	#continuity?: () => boolean;
 	#unobserve?: () => void;
 	readonly #activation = new HeadsetActivation();
 	#joining = false;
@@ -145,6 +148,7 @@ class Duplex implements DuplexDriver {
 	#switch?: { start: number; returned: boolean };
 	readonly #onHide = (event: Event): void => {
 		if (event.type === "pagehide") {
+			this.#continuity = undefined;
 			this.#switch = undefined;
 			this.#headset.cancel();
 		} else if (document.hidden && (!this.#switch || this.#switch.returned))
@@ -171,7 +175,7 @@ class Duplex implements DuplexDriver {
 		this.#client.trace()("voice.track-alone.signal");
 		const held = this.#retained;
 		if (held) {
-			if (!held.expectMute || !held.valid()) return this.#releaseDuplex();
+			if (!held.valid() || (held.headset && !held.expectMute)) return this.#releaseDuplex();
 			held.expectMute = false;
 			return;
 		}
@@ -366,6 +370,7 @@ class Duplex implements DuplexDriver {
 		if (!this.#running) return;
 		if (muted) {
 			this.#activation.cancel();
+			this.#continuity = undefined;
 			this.#deviceMuted = headset;
 			this.#disconnectInput();
 			this.#endRetention();
@@ -379,6 +384,24 @@ class Duplex implements DuplexDriver {
 					this.#headset.playback();
 					this.#restorePolicy();
 				} else this.#releaseDuplex();
+			}
+			if (track && lease && !lease.aborted && this.#ready()) {
+				const same = currentPolicy();
+				this.#continuity = () => {
+					const room = this.#client.transport();
+					return (
+						this.#running &&
+						!this.inputRequested &&
+						!lease.aborted &&
+						room.owner &&
+						room.online &&
+						!room.awaiting &&
+						same() &&
+						this.#micStream?.getAudioTracks()[0] === track &&
+						track.readyState === "live" &&
+						track.enabled
+					);
+				};
 			}
 			if (this.#muted) {
 				this.#update();
@@ -456,10 +479,13 @@ class Duplex implements DuplexDriver {
 		this.#playback.unlock();
 		const output = this.#playback.existingContext;
 		if (output)
-			this.#output.attach(output, () =>
-				this.#running && this.muted && this.#playback.existingContext === output
-					? this.#headset.playbackSignal
-					: undefined,
+			this.#output.attach(
+				output,
+				() =>
+					this.#running && this.muted && this.#playback.existingContext === output
+						? this.#headset.playbackSignal
+						: undefined,
+				() => (this.#continuity?.() ? this.#continuity : undefined),
 			);
 
 		this.#log(`local STT started: ${micAudioContext.state}`);

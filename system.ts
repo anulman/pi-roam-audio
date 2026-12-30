@@ -9,7 +9,11 @@ export interface VoiceSystem {
 	destination(context: AudioContext): AudioNode;
 	resume(context: AudioContext): Promise<void>;
 	close(context: AudioContext): void;
-	attach(context: AudioContext, mutedPlayback?: () => AbortSignal | undefined): void;
+	attach(
+		context: AudioContext,
+		mutedPlayback?: () => AbortSignal | undefined,
+		mutedSession?: () => object | undefined,
+	): void;
 	attached(): AbortSignal | undefined;
 	beforeResume(explicit: boolean): boolean;
 }
@@ -100,9 +104,9 @@ export function voiceSystem(
 			if (context.state !== "running") await context.resume();
 		},
 		close,
-		attach(context, mutedPlayback) {
+		attach(context, mutedPlayback, mutedSession) {
 			check(context);
-			lease?.attach(context, mutedPlayback);
+			lease?.attach(context, mutedPlayback, mutedSession);
 			devices?.duplex(context, signal, current);
 		},
 		attached: () => lease?.attached?.(),
