@@ -23,7 +23,7 @@ const RESUME_WAIT_MS = 1500;
 /** A function, so that TypeScript does not keep a state narrowed across an `await`. */
 const isRunning = (context: AudioContext): boolean => context.state === "running";
 
-export function createDuplex(signal: AbortSignal, system: VoiceSystem): DuplexDriver {
+export function createDuplex(signal: AbortSignal, system: VoiceSystem) {
 	signal.throwIfAborted();
 	return new Duplex(signal, system);
 }
@@ -86,7 +86,52 @@ class Duplex implements DuplexDriver {
 			if (this.#running && prior === this.#restoreAudio) this.#releaseDuplex();
 		};
 	}
+	#held = false;
+	quarantine(signal: AbortSignal, revoke: () => void) {
+		const context = this.#micAudioContext,
+			track = this.#micStream?.getAudioTracks()[0],
+			lease = this.#output.attached(),
+			proof = this.#continuity;
+		if (
+			!proof?.() ||
+			!this.#muted ||
+			this.inputRequested ||
+			!context ||
+			!track ||
+			!lease ||
+			lease.aborted ||
+			context.state === "closed" ||
+			this.#playback.existingContext !== context
+		)
+			return;
+		this.#held = true;
+		this.#cancelReturn();
+		this.#playback.quarantine();
+		const check = () =>
+			this.#running &&
+			this.#continuity === proof &&
+			proof() &&
+			context === this.#micAudioContext &&
+			context.state !== "closed" &&
+			this.#output.attached() === lease;
+		track.addEventListener("ended", revoke, { signal });
+		lease.addEventListener("abort", revoke, { signal });
+		context.addEventListener(
+			"statechange",
+			() => {
+				if (!check()) revoke();
+			},
+			{ signal },
+		);
+		return {
+			check,
+			release: () => {
+				this.#held = false;
+			},
+		};
+	}
 	dispatch(command: DuplexCommand) {
+		if (this.#held) return;
 		if (!this.#running) return;
 		switch (command.type) {
 			case "start":
@@ -236,6 +281,7 @@ class Duplex implements DuplexDriver {
 	}
 
 	readonly #device = (muted: boolean) => {
+		if (this.#held) return;
 		this.#client.trace()(muted ? "voice.device-mute" : "voice.activate");
 		if (!this.#running) return;
 		this.#cancelReturn();

@@ -80,12 +80,23 @@ export default defineFacet((host, self) => {
 			const runtime = self.registry(ServerRuntime);
 			const sources = self.follow((observer, ctx) => runtime.value.plugins.sources.listed(observer, ctx));
 			const keys = ids.split(",").slice(0, 3);
-			if (!absent) return { eligible: self.derive([sources], ([list]) => eligible(list, keys)) };
+			if (!absent)
+				return {
+					verify: async () => eligible(sources.value, keys),
+					eligible: self.derive([sources], ([list]) => eligible(list, keys)),
+				};
 			const discovery = self.follow((o, c) => runtime.value.plugins.discovery(o, c));
 			const applied = self.follow((o, c) => runtime.value.plugins.applied(o, c));
 			const owed = self.follow((o, c) => runtime.value.plugins.owed(o, c));
 			const projection = self.follow((o, c) => runtime.value.plugins.projection(o, c));
 			return {
+				verify: async () =>
+					eligible(sources.value, keys, absent, {
+						discovery: discovery.value,
+						applied: applied.value,
+						owed: owed.value,
+						projection: projection.value,
+					}),
 				eligible: self.derive(
 					[sources, discovery, applied, owed, projection],
 					([list, discovery, applied, owed, projection]) =>

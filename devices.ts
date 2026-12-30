@@ -130,19 +130,22 @@ export class DeviceHub extends EventTarget implements DevicePort {
 		window.addEventListener("pageshow", update, options);
 		window.addEventListener("pagehide", () => this.reset(), options);
 	}
-	reset() {
+	suspend() {
 		this.#enabled = false;
 		this.#watch?.abort();
 		this.#watch = undefined;
 		this.#generation++;
-		this.#voices.clear();
-		this.#target = this.#duplex = this.#player = undefined;
 		this.#requested = undefined;
-		this.#offer = undefined;
 		this.#entries = [];
 		this.#destinationIds.clear();
 		this.#status = "idle";
 		this.#emit();
+	}
+	reset() {
+		this.#voices.clear();
+		this.#target = this.#duplex = this.#player = undefined;
+		this.#offer = undefined;
+		this.suspend();
 	}
 	#voice(scope?: DeviceScope) {
 		if (!scope) return;

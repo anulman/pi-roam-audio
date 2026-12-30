@@ -353,6 +353,11 @@ export class SpeechPlayback {
 		next.set(participant, startAt + buffer.duration);
 	}
 
+	quarantine() {
+		this.#interruptTtsOnly();
+		this.#humans?.bus.disconnect();
+		this.#humans = undefined;
+	}
 	/** Ends everything and closes the context (voice mode off). */
 	close(): void {
 		this.#interruptTtsOnly();

@@ -74,6 +74,8 @@ export interface OutputLease {
 	cancel(): void;
 }
 export interface Participant {
+	readonly continuity?: import("./continuity.ts").Continuity;
+	monitor?(signal: AbortSignal, proof: import("./continuity.ts").Monitor): void;
 	readonly devices?: ProviderDevices;
 	openDuplex(signal: AbortSignal): DuplexDriver;
 	preview(signal: AbortSignal, source: Promise<ArrayBuffer>): Promise<void>;

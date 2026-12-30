@@ -45,6 +45,11 @@ export function registerRoutes(host: FacetHost<PiRoamPrincipal>, devices?: Devic
 	host.serve(AudioClients, clients);
 	let selection: Selection | undefined;
 	let refresh: (() => void) | undefined;
+	let running: ReturnType<typeof route> | undefined;
+	function select(choice: Selection | undefined) {
+		selection = choice;
+		refresh?.();
+	}
 	contribute(host, audio.id("routes"), (life) => {
 		const p = life.registry(AudioProviders),
 			c = life.registry(AudioClients);
@@ -81,13 +86,17 @@ export function registerRoutes(host: FacetHost<PiRoamPrincipal>, devices?: Devic
 					: providers.read(p.value)?.size === 0) &&
 				(pair.client ? clients.read(c.value)?.get(pair.client) === to : clients.read(c.value)?.size === 0);
 			if (!current()) return;
-			const session = route(from ?? Object.freeze({}), to ?? Object.freeze({}), current, devices);
+			const session = route(from ?? Object.freeze({}), to ?? Object.freeze({}), current, devices, () => {
+				if (running === session) select(undefined);
+			});
+			running = session;
 			output?.set(session.provider);
 			input?.set(session.client);
 			active = {
 				current,
 				close: session.close,
 				clear() {
+					if (running === session) running = undefined;
 					session.close();
 					output?.set(undefined);
 					input?.set(undefined);
@@ -111,9 +120,15 @@ export function registerRoutes(host: FacetHost<PiRoamPrincipal>, devices?: Devic
 	return {
 		providers: providers.read,
 		clients: clients.read,
-		select(choice: Selection | undefined) {
-			selection = choice;
-			refresh?.();
+		select,
+		hold() {
+			if (!running?.hold()) select(undefined);
+		},
+		get held() {
+			return running?.continuity.state === "held";
+		},
+		reconnect(fresh: () => Promise<boolean>) {
+			return running?.reconnect(fresh);
 		},
 	};
 }

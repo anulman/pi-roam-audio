@@ -1,6 +1,14 @@
 import { defineFacet } from "@earendil-works/pi-roam/v1";
-import { PageConnection, pageHold, useHeld, useHost, useMe, useRegistry } from "@earendil-works/pi-roam/v1/web";
-import { useLayoutEffect } from "react";
+import {
+	PageConnection,
+	pageHold,
+	useAction,
+	useHeld,
+	useHost,
+	useMe,
+	useRegistry,
+} from "@earendil-works/pi-roam/v1/web";
+import { useLayoutEffect, useRef } from "react";
 import { AudioClients, AudioProviders } from "./contract.web.ts";
 import { inspect } from "./debug-web.ts";
 import { installDeviceChat } from "./device-chat.web.tsx";
@@ -27,21 +35,25 @@ export default defineFacet((host, self) => {
 		const connected = useRegistry(PageConnection) === "connected";
 		useLayoutEffect(() => {
 			if (!connected || !person) return;
-			devices.enable();
-			const restore = () => devices.enable();
+			const restore = () => {
+				if (!routes.held) devices.enable();
+			};
+			restore();
 			window.addEventListener("pageshow", restore);
 			return () => {
 				window.removeEventListener("pageshow", restore);
-				devices.reset();
+				devices.suspend();
 			};
 		}, [person, connected]);
 		const absent = output ? "" : input && outputs?.size === 0 ? optionalProvider(input[1]) : undefined;
 		const onlyProvider = !!output && inputs?.size === 0;
 		const params =
-			person && connected && absent !== undefined && (input || onlyProvider)
+			person && absent !== undefined && (input || onlyProvider)
 				? { absent, ids: [repository, output?.[0], input?.[0]].filter(Boolean).join(",") }
 				: undefined;
 		const proof = useHeld(Sources, params, ["eligible"]);
+		const remote = proof.kind === "ready" ? proof.held.plain : undefined;
+		const { overlap } = useAction(remote);
 		const sources = proof.kind === "ready" ? proof.held.data.eligible : undefined;
 		const provider = output?.[0],
 			client = input?.[0];
@@ -55,15 +67,54 @@ export default defineFacet((host, self) => {
 							: outputs?.size === 0 && standalone(sources, input[0], input[1]))
 					? sources.find((row) => row.id === client)?.commit
 					: undefined;
+		const epoch = useRef(0);
+		const reconnecting = useRef(false);
 		useLayoutEffect(() => {
-			if (!connected || !person || !revision) return;
+			if (person) return () => devices.reset();
+		}, [person]);
+		useLayoutEffect(() => {
+			if (!person || !revision) return;
+			const revoke = () => routes.select(undefined);
+			window.addEventListener("pagehide", revoke);
+			return () => {
+				window.removeEventListener("pagehide", revoke);
+				revoke();
+			};
+		}, [person, revision]);
+		useLayoutEffect(() => {
+			const token = ++epoch.current;
+			if (!person || !revision || !remote || !sources) return;
 			const allowed = () =>
-				page.usableRegistry(PageConnection)?.value === "connected" &&
 				page.usableRegistry(AudioProviders)?.value === providers &&
 				page.usableRegistry(AudioClients)?.value === clients;
-			routes.select({ provider, client, allowed });
-			return () => routes.select(undefined);
-		}, [page, person, connected, provider, client, revision, providers, clients]);
+			if (!connected) {
+				reconnecting.current = true;
+				routes.hold();
+				return;
+			}
+			const fresh = async () => {
+				const result = await overlap((ctx) => remote.verify({}, ctx));
+				return (
+					token === epoch.current &&
+					page.usableRegistry(PageConnection)?.value === "connected" &&
+					allowed() &&
+					result.kind === "done" &&
+					JSON.stringify(result.value) === JSON.stringify(sources)
+				);
+			};
+			if (routes.held) {
+				void routes.reconnect(fresh)?.then(() => {
+					if (token === epoch.current && !routes.held) devices.enable();
+				});
+				return;
+			}
+			const bind = () => routes.select({ provider, client, allowed });
+			if (!reconnecting.current) bind();
+			else
+				void fresh().then((ok) => {
+					if (ok) bind();
+				});
+		}, [page, person, connected, provider, client, revision, providers, clients, remote, sources, overlap]);
 		return null;
 	});
 });

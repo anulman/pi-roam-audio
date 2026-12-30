@@ -100,6 +100,14 @@ export class Playlist extends EventTarget {
 	}
 	#current?: MediaFile;
 	#slots = new Map<MediaFile, Slot>();
+	held = false;
+	quarantine(held: boolean) {
+		this.held = held;
+		if (held) {
+			this.playing(false);
+			this.dispatchEvent(new Event("hold"));
+		}
+	}
 	#playing = false;
 	select(items?: Selection) {
 		const files: (MediaFile | undefined)[] = items ? [items.current, items.next, items.previous] : [];
@@ -119,7 +127,7 @@ export class Playlist extends EventTarget {
 		this.#playing = active;
 		for (const [file, slot] of this.#slots)
 			if (file !== this.#current) {
-				if (active) slot.warm();
+				if (active && !this.held && file.available?.() !== false) slot.warm();
 				else slot.park();
 			}
 	}
@@ -440,7 +448,7 @@ async function pump(
 		}
 	};
 	const wake = () => {
-		if (life.aborted) return;
+		if (life.aborted || playlist.held || slot.file.available?.() === false) return;
 		if (task) {
 			trace("audio.pump.busy");
 			dirty = true;
@@ -464,6 +472,15 @@ async function pump(
 				}
 			});
 	};
+	playlist.addEventListener(
+		"hold",
+		() => {
+			dirty = false;
+			task?.abort();
+			track.reset();
+		},
+		{ signal: life },
+	);
 	if (level) {
 		playlist.addEventListener("voice", wake, { signal: life });
 		playlist.addEventListener(

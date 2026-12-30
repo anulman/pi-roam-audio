@@ -1,3 +1,4 @@
+import { type Monitor, Quarantine } from "./continuity.ts";
 import type { AudioClient, ClientPort, Participant, ProviderPort } from "./contract.web.ts";
 import { createCoordinator } from "./coordinator.ts";
 import type { DeviceHub } from "./devices.ts";
@@ -7,17 +8,30 @@ import type { PlaybackClient } from "./mixer.web.ts";
 import { createPlaybackParticipants } from "./participants.ts";
 import { AudioMix, voiceSystem } from "./system.ts";
 
-export function route(providerKey: object, clientKey: object, current: () => boolean, devices?: DeviceHub) {
+export function route(
+	providerKey: object,
+	clientKey: object,
+	current: () => boolean,
+	devices?: DeviceHub,
+	revoke?: () => void,
+) {
 	const life = new AbortController();
 	let open = true;
 	let driver: ReturnType<typeof createDriver> | undefined;
 	let binding: AbortController | undefined;
 	let decoded: AudioClient | undefined;
 	let pcm: PlaybackClient | undefined;
-	const live = () => open && current();
+	const valid = () => open && current();
+	let duplex: ReturnType<typeof createDuplex> | undefined;
+	let monitor: Monitor | undefined;
+	const gap = new Quarantine(() => revoke?.());
+	const continuity = gap.view;
+	let previews = new AbortController();
+	const live = () => valid() && continuity.state === "live";
 	const files = createCoordinator(() => (live() ? decoded : undefined));
 	const frames = createPlaybackParticipants(() => (live() && pcm ? [pcm] : []));
 	function disconnect() {
+		if (open && continuity.state === "held") revoke?.();
 		const previous = binding;
 		binding = undefined;
 		driver = undefined;
@@ -45,12 +59,16 @@ export function route(providerKey: object, clientKey: object, current: () => boo
 		if (attempt) return { ...attempt, beforeResume: () => true };
 	}
 	const participant: Participant = {
+		continuity,
+		monitor(signal, proof) {
+			if (signal === active && !signal.aborted && live() && !monitor) monitor = proof;
+		},
 		...(devices ? { devices: devices.provider(life.signal, live) } : {}),
 		async preview(owner, source) {
 			if (!live() || !(owner instanceof AbortSignal) || owner.aborted)
 				throw new DOMException("Preview unavailable", "InvalidStateError");
 			const scope = new AbortController();
-			const signal = AbortSignal.any([life.signal, owner, scope.signal]);
+			const signal = AbortSignal.any([life.signal, owner, scope.signal, previews.signal]);
 			try {
 				return await preview(
 					signal,
@@ -68,19 +86,31 @@ export function route(providerKey: object, clientKey: object, current: () => boo
 			const signal = AbortSignal.any([life.signal, owner, scope.signal]);
 			active = signal;
 			try {
-				return createDuplex(signal, voiceSystem(signal, live, mix, begin, devices));
+				duplex = createDuplex(signal, voiceSystem(signal, live, mix, begin, devices));
+				signal.addEventListener(
+					"abort",
+					() => {
+						if (active !== signal) return;
+						monitor = undefined;
+						duplex = undefined;
+						if (open && continuity.state === "held") revoke?.();
+					},
+					{ once: true },
+				);
+				return duplex;
 			} catch (error) {
 				scope.abort();
 				throw error;
 			}
 		},
 	};
-	const provider: ProviderPort = { provider: (key) => (key === providerKey && live() ? participant : undefined) };
+	const provider: ProviderPort = { provider: (key) => (key === providerKey && valid() ? participant : undefined) };
 	const client: ClientPort = {
 		driver(key, permission) {
 			const signal = bind(key, permission);
 			if (!signal) return;
-			driver = createDriver(signal, live, mix, devices);
+			driver = createDriver(signal, valid, mix, devices);
+			Object.defineProperty(driver.client, "continuity", { value: continuity });
 			return driver.client;
 		},
 		client: (key, receiver, permission) => bind(key, permission, receiver),
@@ -89,8 +119,43 @@ export function route(providerKey: object, clientKey: object, current: () => boo
 	return {
 		provider,
 		client,
+		continuity,
+		hold() {
+			const source = monitor,
+				renderer = driver,
+				voice = duplex;
+			if (!source || !renderer || !voice || !valid() || !active || active.aborted) return false;
+			const life = new AbortController();
+			const signal = AbortSignal.any([life.signal, active]);
+			let session: ReturnType<typeof voice.quarantine>;
+			return gap.hold({
+				check: () =>
+					valid() &&
+					source === monitor &&
+					renderer === driver &&
+					voice === duplex &&
+					!signal.aborted &&
+					source.check() &&
+					(!session || session.check()),
+				hold() {
+					previews.abort();
+					previews = new AbortController();
+					session = voice.quarantine(signal, () => revoke?.());
+					return !!session && renderer.quarantine(true) && source.hold();
+				},
+				verify: () => source.verify(),
+				release() {
+					if (!renderer.quarantine(false)) throw Error("Lease lost");
+					life.abort();
+					session?.release();
+					source.release();
+				},
+			});
+		},
+		reconnect: (fresh: () => Promise<boolean>) => gap.reconnect(fresh),
 		close() {
 			open = false;
+			gap.close();
 			life.abort();
 			disconnect();
 			files.dispose();

@@ -82,7 +82,7 @@ export function createDriver(
 		snapshot: () => player.snapshot(),
 		dispatch: (command: DriverCommand) => player.dispatch(command),
 	}) as Driver;
-	return { client, begin: () => player.begin() };
+	return { client, begin: () => player.begin(), quarantine: (held: boolean) => player.quarantine(held) };
 }
 
 class Transport {
@@ -118,6 +118,18 @@ class Transport {
 		);
 		signal.addEventListener("abort", () => top?.dispose(), { once: true });
 		window.addEventListener("pagehide", () => top?.dispose(), { signal, once: true });
+	}
+	#held = false;
+	quarantine(held: boolean) {
+		const output = this.#output;
+		if (!output?.shared || !this.#voice?.mutedSession?.() || this.#pending || this.#track?.restoring) return false;
+		this.#held = held;
+		this.#top?.queue?.quarantine(held);
+		if (held) {
+			this.#return = undefined;
+			if (!this.#continuation || !output.element.paused) this.#pause("paused");
+		} else if (!output.element.paused) this.#pause("paused");
+		return true;
 	}
 	snapshot(): Snapshot {
 		const item = this.#track;
@@ -518,7 +530,15 @@ class Transport {
 	}
 	#play(track: Track, first: boolean) {
 		const output = this.#output;
-		if (!output || track.stream.signal.aborted || !this.#live() || interrupted(output.shared?.context)) return false;
+		if (
+			this.#held ||
+			track.items.current.available?.() === false ||
+			!output ||
+			track.stream.signal.aborted ||
+			!this.#live() ||
+			interrupted(output.shared?.context)
+		)
+			return false;
 		const { element, shared } = output;
 		if (shared && shared.context.state !== "running") return false;
 		if (this.#pending || track.phase === "playing") return true;
@@ -637,6 +657,8 @@ class Transport {
 		this.#continuation = undefined;
 		const context = this.#output?.shared?.context;
 		if (
+			!this.#held &&
+			track.items.current.available?.() !== false &&
 			held?.track === track &&
 			this.#track === track &&
 			this.#live() &&
@@ -763,7 +785,14 @@ class Transport {
 	#move(direction: "next" | "previous") {
 		const track = this.#track;
 		const current = track?.items[direction];
-		if (!track || !current || track.stream.signal.aborted) return false;
+		if (
+			this.#held ||
+			!track ||
+			!current ||
+			track.items.current.available?.() === false ||
+			track.stream.signal.aborted
+		)
+			return false;
 		const items =
 			direction === "next" ? { current, previous: track.items.current } : { current, next: track.items.current };
 		return this.#select(items, 0, track.phase === "playing" || track.phase === "loading", false);
@@ -774,7 +803,15 @@ class Transport {
 		if (element) this.#output = { element };
 	}
 	#select(items: Selection, position: number, play: boolean, first: boolean) {
-		if (!this.#ready || !this.#top || !Number.isFinite(position) || position < 0 || !valid(items.current))
+		if (
+			this.#held ||
+			items.current.available?.() === false ||
+			!this.#ready ||
+			!this.#top ||
+			!Number.isFinite(position) ||
+			position < 0 ||
+			!valid(items.current)
+		)
 			return false;
 		this.prepare();
 		if (!this.#output) return false;
@@ -796,6 +833,8 @@ class Transport {
 		const track = this.#track;
 		const ctx = this.#output?.shared?.context;
 		if (
+			!this.#held &&
+			track?.items.current.available?.() !== false &&
 			name === "play" &&
 			track &&
 			ctx?.state === "suspended" &&
@@ -815,6 +854,7 @@ class Transport {
 	};
 	dispatch(command: DriverCommand): boolean {
 		if (!this.#live()) return false;
+		if (this.#held && command.type !== "pause" && command.type !== "stop") return false;
 		const track = this.#track;
 		if (this.#continuation && command.type !== "configure" && command.type !== "queue") this.#pause("paused");
 		switch (command.type) {
@@ -856,6 +896,7 @@ class Transport {
 				if (
 					!track ||
 					!el ||
+					track.items.current.available?.() === false ||
 					!Number.isFinite(command.position) ||
 					track.duration <= 0 ||
 					track.stream.signal.aborted
