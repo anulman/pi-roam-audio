@@ -9,6 +9,7 @@ type Snapshot = {
 	position: number;
 	duration: number;
 	playing: boolean;
+	rate?: number;
 	seekable: boolean;
 };
 type Action = (
@@ -101,7 +102,7 @@ export class NativeControls {
 				claim.session.setPositionState({
 					duration,
 					position: Math.max(0, Math.min(duration, position)),
-					playbackRate: 1,
+					playbackRate: snapshot.rate ?? 1,
 				});
 				claim.positioned = true;
 			} else if (claim.positioned) {

@@ -9,6 +9,7 @@ import { sessionInterrupted, systemPaused } from "./hold.ts";
 import { UnsupportedStream } from "./mse.ts";
 import { acceptsFlac } from "./mse-flac.ts";
 import { PreparedAudio } from "./prime.ts";
+import { supportedRate } from "./rate.ts";
 import { liveStart, session, startRequests } from "./request.ts";
 
 import type { AudioMix } from "./system.ts";
@@ -36,7 +37,7 @@ type Track = {
 	key: object;
 	items: Selection;
 	stream: AbortController;
-	phase: Exclude<Snapshot["phase"], "idle">;
+	phase: Exclude<Snapshot["phase"], "idle" | "buffering">;
 	reason?: string;
 	started?: boolean;
 	restoring?: boolean;
@@ -139,7 +140,16 @@ class Transport {
 		signal.addEventListener("abort", () => top?.dispose(), { once: true });
 		window.addEventListener("pagehide", () => top?.dispose(), { signal, once: true });
 	}
-	#frozen?: { track: Track; valid(): boolean; finish(): void };
+	#rate = 1;
+	#setRate(element: HTMLAudioElement, rate: number) {
+		try {
+			if (element.playbackRate !== rate) element.playbackRate = rate;
+			return Math.abs(element.playbackRate - rate) < 0.000001;
+		} catch {
+			return false;
+		}
+	}
+	#frozen?: { track: Track; valid(): boolean; finish(): boolean };
 	#freeze(track: Track, output: Output) {
 		const { element, shared } = output;
 		const device = session();
@@ -160,7 +170,8 @@ class Transport {
 			track.phase !== "playing" ||
 			!track.started ||
 			!current.available ||
-			element.playbackRate !== 1 ||
+			!supportedRate(element.playbackRate) ||
+			Math.abs(element.playbackRate - this.#rate) >= 0.000001 ||
 			!available()
 		)
 			return false;
@@ -185,10 +196,10 @@ class Transport {
 				!track.stream.signal.aborted &&
 				element.playbackRate === 0 &&
 				available(),
-			finish() {
+			finish: () => {
 				clearTimeout(timeout);
 				watch.abort();
-				element.playbackRate = 1;
+				return this.#setRate(element, this.#rate);
 			},
 		};
 		device?.addEventListener?.("statechange", cancel, { signal });
@@ -209,7 +220,11 @@ class Transport {
 		if (!frozen || this.#held || !this.#live() || frozen.track.items.current.id !== id) return;
 		if (!frozen.valid() || !frozen.track.items.current.available?.()) return void this.#pause("paused");
 		this.#frozen = undefined;
-		frozen.finish();
+		if (!frozen.finish()) {
+			this.#pause("paused");
+			this.#top?.queue?.quarantine(false);
+			return;
+		}
 		this.#top?.queue?.quarantine(false);
 		this.#top?.queue?.playing(true);
 		this.#emit();
@@ -245,7 +260,8 @@ class Transport {
 		const route = this.#voice && this.#route();
 		return Object.freeze({
 			id: item?.items.current.id,
-			phase: item?.phase ?? "idle",
+			phase: this.#frozen ? "buffering" : (item?.phase ?? "idle"),
+			rate: this.#rate,
 			reason: this.#frozen ? "network" : item?.reason,
 			position: item?.position ?? 0,
 			duration: item?.duration ?? 0,
@@ -277,7 +293,8 @@ class Transport {
 					album,
 					duration: s.duration,
 					position: s.position,
-					playing: s.phase === "playing",
+					playing: s.phase === "playing" || s.phase === "buffering",
+					rate: s.rate,
 					seekable: s.seekable,
 				},
 				this.#action,
@@ -287,7 +304,7 @@ class Transport {
 		} else this.#controls.dispose();
 		const output = this.#output;
 		this.#devices?.renderer(
-			output && track && s.phase === "playing"
+			output && track && track.phase === "playing"
 				? {
 						key: track.key,
 						element: output.element,
@@ -307,7 +324,7 @@ class Transport {
 		if (s.id && previous.id !== s.id) announce("sourcechange");
 		if (!previous.prepared && s.prepared) announce("ready");
 		const event = phases[s.phase];
-		if (event && s.phase !== previous.phase) announce(event);
+		if (event && s.phase !== previous.phase && !(event === "play" && previous.phase === "buffering")) announce(event);
 	}
 	#phase(track: Track, phase: Track["phase"], reason?: string) {
 		if (track !== this.#track) return;
@@ -760,6 +777,7 @@ class Transport {
 					if (typeof url === "string") element.src = url;
 					if (track.position > 0 && !restore) element.currentTime = track.position;
 				}
+				if (!this.#setRate(element, this.#rate)) throw Error("Playback rate unavailable");
 				diag("audio.start.invoke");
 				return element.play();
 			};
@@ -856,7 +874,8 @@ class Transport {
 			session()?.state === "active" &&
 			context?.state === "running" &&
 			!element.paused &&
-			!element.ended
+			!element.ended &&
+			this.#setRate(element, this.#rate)
 		) {
 			diag("audio.handoff.continued");
 			this.#phase(track, "playing");
@@ -1048,6 +1067,17 @@ class Transport {
 	};
 	dispatch(command: DriverCommand): boolean {
 		if (!this.#live()) return false;
+		if (command.type === "rate") {
+			const { rate } = command;
+			if (!supportedRate(rate)) return false;
+			const element = this.#output?.element;
+			if (element && this.#track && !this.#held && !this.#frozen && !this.#setRate(element, rate)) return false;
+			if (this.#rate !== rate) {
+				this.#rate = rate;
+				this.#emit();
+			}
+			return true;
+		}
 		if (this.#solo && (command.type !== "configure" || command.shared || !command.idleVoice)) {
 			this.#solo.cancel();
 			this.#solo = undefined;

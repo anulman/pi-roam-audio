@@ -2,6 +2,7 @@ import { openFlac } from "./mse-flac.ts";
 import type { Input, Output, Tick } from "./mse-link.ts";
 import { codec, Demand, pump } from "./mse-pump.ts";
 import type { Chunk } from "./mse-read.ts";
+import { estimate, refillDelay, supportedRate } from "./rate.ts";
 
 const port = globalThis as unknown as Pick<Worker, "onmessage" | "postMessage">;
 const send = (message: Output) => port.postMessage(message, message.type === "ready" ? [message.handle] : []);
@@ -44,8 +45,7 @@ class Clock extends EventTarget {
 	#timer?: ReturnType<typeof setTimeout>;
 	get currentTime() {
 		if (!this.#running) return this.at;
-		const dt = Math.min(0.65, (performance.now() - this.#stamp) / 1000);
-		return Math.max(this.at, Math.min(this.#end, this.at + dt));
+		return estimate(this.at, this.#end, (performance.now() - this.#stamp) / 1000, this.playbackRate);
 	}
 	set currentTime(at: number) {
 		this.#running = false;
@@ -56,14 +56,12 @@ class Clock extends EventTarget {
 		clearTimeout(this.#timer);
 		if (this.#end !== end) send({ type: "cue", end, epoch: this.epoch });
 		this.#end = end ?? 0;
-		if (!this.#running || !end || end - this.at - playlist.policy.refill > 0.65) return;
-		const ms = (end - this.currentTime - playlist.policy.refill) * 1000;
-		this.#timer = setTimeout(
-			() => {
-				if (this.#running) this.dispatchEvent(new Event("cue"));
-			},
-			Math.max(8, ms),
-		);
+		if (!this.#running || !end) return;
+		const ms = refillDelay(this.at, this.currentTime, end - playlist.policy.refill, this.playbackRate);
+		if (ms === undefined) return;
+		this.#timer = setTimeout(() => {
+			if (this.#running) this.dispatchEvent(new Event("cue"));
+		}, ms);
 	}
 	update(t: Tick) {
 		const advanced = t.at > this.at;
@@ -81,7 +79,7 @@ class Clock extends EventTarget {
 			t.paused ||
 			t.ended ||
 			t.seeking ||
-			t.rate !== 1 ||
+			!supportedRate(t.rate) ||
 			t.held ||
 			t.type === "waiting" ||
 			t.type === "pause" ||
@@ -91,6 +89,7 @@ class Clock extends EventTarget {
 			clearTimeout(this.#timer);
 		} else if (advanced || t.type === "playing" || t.type === "cue") this.#running = true;
 		this.#stamp = performance.now();
+		if (t.type === "ratechange" && this.#running && this.#end) this.cue(this.#end);
 		const suspended = t.held && !playlist.held;
 		playlist.held = t.held;
 		if (suspended) playlist.dispatchEvent(new Event("hold"));
