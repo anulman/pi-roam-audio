@@ -11,10 +11,21 @@ class Pages {
 	readonly file: MediaFile;
 	purpose?: "current" | "prefetch";
 	#cache = new Map<number, Chunk>();
-	#reader?: { signal: AbortSignal; offset: number; source: ReturnType<typeof raw> };
+	#reader?: {
+		signal: AbortSignal;
+		offset: number;
+		source: ReturnType<typeof raw>;
+		pending: Promise<ReadableStreamReadResult<Chunk>>[];
+	};
+	ahead = 0;
 	constructor(file: MediaFile, head: Chunk) {
 		this.file = file;
 		this.#cache.set(0, head);
+	}
+	reset() {
+		this.ahead = 0;
+		void this.#reader?.source.cancel().catch(() => {});
+		this.#reader = undefined;
 	}
 	async bytes(offset: number, signal: AbortSignal) {
 		signal.throwIfAborted();
@@ -32,12 +43,18 @@ class Pages {
 				signal,
 				offset,
 				source: raw(this.file, offset, signal, this.purpose),
+				pending: [],
 			};
 		}
-		const packet = await reader.source.read();
+		const packet = await (reader.pending.shift() ?? reader.source.read());
 		signal.throwIfAborted();
 		valid(!packet.done);
 		reader.offset += packet.value.length;
+		while (reader.pending.length < this.ahead && reader.offset + page * reader.pending.length < this.file.size) {
+			const next = reader.source.read();
+			void next.catch(() => {});
+			reader.pending.push(next);
+		}
 		if (this.#cache.size >= 2) this.#cache.delete(this.#cache.keys().next().value!);
 		this.#cache.set(offset, packet.value);
 		return packet.value;
@@ -139,6 +156,8 @@ export async function openFlac(file: MediaFile, head: Chunk, signal: AbortSignal
 	const { offset, format } = await header(pages, signal);
 	pages.purpose = level ? "prefetch" : "current";
 	const { sampleRate: rate, frames, channels, depth } = format;
+	const pagesPerSecond = (file.size - offset) / page / (frames / rate);
+	const lookahead = Math.min(5, Math.ceil(4 * pagesPerSecond));
 	const beginning = { offset, first: 0 };
 	let cursor = beginning;
 	let sequence = 1;
@@ -146,7 +165,7 @@ export async function openFlac(file: MediaFile, head: Chunk, signal: AbortSignal
 	let paused = () => {};
 	let active: ReturnType<typeof frame> | undefined;
 	let loaded: ReadableStreamDefaultReader<ReturnType<typeof frame>> | undefined;
-	function predecode(at: number) {
+	function predecode(at: number, playing: boolean) {
 		const local = new AbortController();
 		const stop = AbortSignal.any([signal, local.signal]);
 
@@ -156,7 +175,11 @@ export async function openFlac(file: MediaFile, head: Chunk, signal: AbortSignal
 				async pull(controller) {
 					stop.throwIfAborted();
 					refill("audio.decode.pull");
-					index ??= await seek(pages, format, at, cursor.first <= at ? cursor : beginning, stop);
+					if (!index) {
+						index = await seek(pages, format, at, cursor.first <= at ? cursor : beginning, stop);
+						stop.throwIfAborted();
+						pages.ahead = playing ? lookahead : 0;
+					}
 					let f: ReturnType<typeof frame>;
 					const floor = index.offset;
 					do {
@@ -179,6 +202,7 @@ export async function openFlac(file: MediaFile, head: Chunk, signal: AbortSignal
 		);
 		const reader = stream.getReader();
 		paused = () => {
+			pages.reset();
 			active = undefined;
 			loaded = undefined;
 			void reader.cancel().catch(() => {});
@@ -191,15 +215,15 @@ export async function openFlac(file: MediaFile, head: Chunk, signal: AbortSignal
 		reset() {
 			paused();
 		},
-		async segment(seconds: number, stop: AbortSignal, refilling = false, initial = false) {
+		async segment(seconds: number, stop: AbortSignal, refilling = false, initial = false, playing = true) {
 			const at = Math.min(frames - 1, initial ? Math.floor(seconds * rate) : Math.round(seconds * rate));
 			valid(Number.isSafeInteger(at) && at >= 0);
 			if (gain && level) {
-				loaded ??= predecode(at);
+				loaded ??= predecode(at, playing);
 				if (active && at >= active.start + active.count) active = undefined;
 				if (active && at < active.start) {
 					paused();
-					loaded = predecode(at);
+					loaded = predecode(at, playing);
 				}
 				if (refilling && active && at < active.start + active.count) refill("audio.decode.reuse");
 				while (!active || at >= active.start + active.count) {

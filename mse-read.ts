@@ -14,6 +14,7 @@ export function raw(file: MediaFile, offset: number, signal: AbortSignal, purpos
 				const finish = beginRefill(`audio.pending.${purpose}`, running);
 				refill(`audio.read.${purpose}`);
 				try {
+					if (file.available?.() === false) throw Error("Provider unavailable");
 					const bytes = await file.read(offset, length, running, purpose);
 					running.throwIfAborted();
 					if (bytes.byteLength !== length) throw Error("Short provider range");

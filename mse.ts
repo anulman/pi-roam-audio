@@ -377,7 +377,7 @@ async function pump(
 			if (afterWait()) trace("audio.after.need");
 			let segment: Awaited<ReturnType<typeof track.segment>>;
 			try {
-				segment = await track.segment(end, signal, filled, restore > 0);
+				segment = await track.segment(end, signal, filled, restore > 0, !audio.paused);
 				signal.throwIfAborted();
 				got?.(filled ? "audio.segment.ready" : undefined);
 			} catch (error) {
