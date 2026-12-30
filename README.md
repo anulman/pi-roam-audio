@@ -2,6 +2,12 @@
 
 A page-local playback driver for Pi Roam 1.12. Audio runs the player, native media actions, seeks, gain and stream transport. A content plugin supplies the queue and authorized bytes. An optional Voice adapter supplies authorized speech and microphone intent. Audio owns microphone capture, the duplex session, headset actions and the shared AudioContext. It stores no library.
 
+## Restoring after a reload
+
+Audio keeps a one-use hint in tab session storage: the person and chat IDs, active Voice and mute state, and, when available, an opaque saved queue marker and whether Music needs agent permission. It updates on changes, not audio samples. A reload offers **Restore** or **Dismiss** in the original chat. Restore is a new request, including microphone access for Voice. Nothing starts automatically. Current permissions and the same saved selection are still required.
+
+If the browser discards the page without a clean exit, Voice is offered muted even if it was open. Recovery requires surviving tab storage and a browser-reported reload or discard. Closing the tab, ordinary navigation, or losing storage may leave nothing to restore. If the page is lost during a connection outage, restart manually: an unavailable route cannot confirm that the session is still active.
+
 ## Install
 
 1. Check that the content plugin and any optional output adapter support the same **exact Audio commit**. In **Plugins → Add plugin**, enter `https://github.com/anulman/pi-roam-audio@` followed by that full 40-character commit. Alternatively, set `AUDIO_SHA` and run:

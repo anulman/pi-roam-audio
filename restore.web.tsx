@@ -4,9 +4,14 @@ import { type ComposerButtonProps, composerPart } from "@earendil-works/pi-roam/
 import { useLayoutEffect, useState } from "react";
 import type { DeviceHub } from "./devices.ts";
 import { audio } from "./plugin.ts";
-import { choose, matches, type Owner, save, take } from "./restore.ts";
+import { choose, matches, type Owner, sameIntent, save, take } from "./restore.ts";
 
-export function installRestore(host: FacetHost<PiRoamPrincipal>, self: FacetSelf, hub: DeviceHub) {
+export function installRestore(
+	host: FacetHost<PiRoamPrincipal>,
+	self: FacetSelf,
+	hub: DeviceHub,
+	currentPerson: () => string | undefined,
+) {
 	let pending: ReturnType<typeof take>;
 	const owners = new Map<Owner, () => void>();
 	const redraw = () => {
@@ -17,25 +22,53 @@ export function installRestore(host: FacetHost<PiRoamPrincipal>, self: FacetSelf
 		pending = undefined;
 		redraw();
 	};
+	let last: typeof pending;
+	let closed = true;
+	const checkpoint = (departing = false) => {
+		if (closed) return;
+		const active = hub.activeVoice();
+		const person = currentPerson();
+		const scopes = active && person ? [{ ...active, person }] : owners.keys();
+		const item = choose(scopes, (owner) => hub.checkpoint(owner));
+		if (!departing && sameIntent(last, item)) return;
+		last = item;
+		save(item, departing);
+	};
+	let source: DeviceHub["queue"];
+	let unsubscribe: (() => void) | undefined;
+	const changed = () => {
+		if (source !== hub.queue) {
+			unsubscribe?.();
+			source = hub.queue;
+			unsubscribe = source?.subscribe(() => checkpoint());
+		}
+		checkpoint();
+	};
 	const leave = (e: PageTransitionEvent) => {
 		if (e.persisted) return;
-		const active = hub.activeVoice();
-		const person = owners.keys().next().value?.person;
-		const scopes = active && person ? [{ ...active, person }] : owners.keys();
-		save(choose(scopes, (owner) => hub.checkpoint(owner)));
+		checkpoint(true);
+		closed = true;
 	};
 	contribute(host, audio.id("refresh-intent"), (life) => {
 		life.open(
 			async () => {
 				pending = take();
+				closed = false;
 				hub.addEventListener("reset", clear);
+				hub.addEventListener("change", changed);
 				window.addEventListener("pagehide", leave, true);
+				changed();
 				return leave;
 			},
 			() => {
 				hub.removeEventListener("reset", clear);
+				hub.removeEventListener("change", changed);
 				window.removeEventListener("pagehide", leave, true);
-				pending = undefined;
+				unsubscribe?.();
+				source = undefined;
+				pending = last = undefined;
+				if (!closed) save(undefined);
+				closed = true;
 			},
 		);
 	});
@@ -53,6 +86,7 @@ export function installRestore(host: FacetHost<PiRoamPrincipal>, self: FacetSelf
 			if (pending && pending.person !== person) clear();
 			const refresh = () => render((v) => v + 1);
 			owners.set(owner, refresh);
+			checkpoint();
 			const update = () => {
 				if (!pending) return;
 				if (pending.voice && hub.snapshot(owner).voice === "starting") {
@@ -65,11 +99,11 @@ export function installRestore(host: FacetHost<PiRoamPrincipal>, self: FacetSelf
 			return () => {
 				unsubscribe?.();
 				owners.delete(owner);
-				if (pending && matches(pending, owner))
-					queueMicrotask(() => {
-						if (pending && matches(pending, owner) && ![...owners.keys()].some((other) => matches(other, owner)))
-							pending = undefined;
-					});
+				queueMicrotask(() => {
+					checkpoint();
+					if (pending && matches(pending, owner) && ![...owners.keys()].some((other) => matches(other, owner)))
+						pending = undefined;
+				});
 				hub.removeEventListener("change", update);
 			};
 		}, [session, conversation, person, connected, hub, queue]);

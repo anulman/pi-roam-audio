@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { choose, matches, save, take } from "../restore.ts";
+import { choose, matches, sameIntent, save, take } from "../restore.ts";
 import { scope, setup } from "./devices-fixture.mjs";
 
 test("consume a reload snapshot only once, never on ordinary navigation", (t) => {
@@ -18,12 +18,28 @@ test("consume a reload snapshot only once, never on ordinary navigation", (t) =>
 	save(state);
 	assert.deepEqual(take(), state);
 	assert.equal(take(), undefined);
+	const open = { ...state, voice: "open" };
+	save(open);
+	assert.deepEqual(take(), state);
+	save(open, true);
+	assert.deepEqual(take(), open);
+	save(open);
+	save(undefined);
+	assert.equal(take(), undefined);
 	save({ ...state, voice: true });
 	assert.equal(take(), undefined);
 	nav.mock.mockImplementation(() => [{ type: "navigate" }]);
 	save(state);
 	assert.equal(take(), undefined);
 	assert.equal(map.size, 0);
+	const old = globalThis.document;
+	try {
+		globalThis.document = { wasDiscarded: true };
+		save(open, true);
+		assert.deepEqual(take(), state);
+	} finally {
+		globalThis.document = old;
+	}
 });
 
 test("only the current stopped adapter and matching saved queue are offered; agent tracks still need a grant", () => {
@@ -67,6 +83,10 @@ test("same owner wins regardless of composer order; no transfer to another perso
 	assert(!matches(here, { ...here, person: "bob" }));
 	assert(!matches(here, other));
 	const music = { agent: false, id: "local" };
+	assert.deepEqual(
+		choose([here, { ...here }], () => ({ music })),
+		{ ...here, music },
+	);
 	for (const order of [
 		[here, other],
 		[other, here],
@@ -98,4 +118,21 @@ test("active Voice in a background conversation outranks the foreground composer
 	assert.equal(hub.checkpoint(other), undefined);
 	phase("stopped");
 	assert(!hub.activeVoice());
+});
+
+test("only changes in owner, Voice, cue or permission need another checkpoint", () => {
+	const state = { ...scope, person: "alice", voice: "open", music: { id: "a", agent: false } };
+	assert(sameIntent(state, { ...state, music: { ...state.music } }));
+	for (const edit of [
+		{ person: "bob" },
+		{ session: "second" },
+		{ voice: "muted" },
+		{ voice: undefined },
+		{ music: { id: "b", agent: false } },
+		{ music: { id: "a", agent: true } },
+		{ music: undefined },
+	])
+		assert(!sameIntent(state, { ...state, ...edit }));
+	assert(!sameIntent(state, undefined));
+	assert(sameIntent(undefined, undefined));
 });

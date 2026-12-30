@@ -22,9 +22,9 @@ export default defineFacet((host, self) => {
 	inspect(host, self);
 	const devices = new DeviceHub();
 	installDeviceChat(self, devices);
-	installRestore(host, self, devices);
-	const routes = registerRoutes(host, devices);
 	let deviceOwner: { person: string } | undefined;
+	installRestore(host, self, devices, () => deviceOwner?.person);
+	const routes = registerRoutes(host, devices);
 	let selection:
 		| { person: string; revision: string; providers: object; clients: object; release: () => void }
 		| undefined;
