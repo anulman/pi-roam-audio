@@ -10,6 +10,7 @@ import {
 import { declare } from "./debug-server.ts";
 import { serveDevices } from "./device-chat-server.ts";
 import { distributionURL } from "./distribution.ts";
+import { serveSessions } from "./session-server.ts";
 import { type Source, Sources } from "./sources.ts";
 import { allowNative } from "./stream-http.ts";
 
@@ -74,6 +75,7 @@ export default defineFacet((host, self) => {
 	declare(host, self);
 	serveDevices(host);
 	allowNative(host);
+	serveSessions(host, eligible);
 	host.serve(
 		Sources,
 		({ ids, absent }, _principal, _admission, self) => {

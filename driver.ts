@@ -11,6 +11,8 @@ import { acceptsFlac } from "./mse-flac.ts";
 import { PreparedAudio } from "./prime.ts";
 import { supportedRate } from "./rate.ts";
 import { liveStart, session, startRequests } from "./request.ts";
+import { listeners } from "./session-client.ts";
+import { position } from "./session-clock.ts";
 
 import type { AudioMix } from "./system.ts";
 import { type MediaInput, Top } from "./top.ts";
@@ -84,6 +86,8 @@ export function createDriver(
 ) {
 	const player = new Transport(signal, current, mix, top, devices);
 	const client = Object.assign(player.events, {
+		position,
+		listen: listeners(player, () => !signal.aborted && current()),
 		...(devices
 			? {
 					devices: devices.client(

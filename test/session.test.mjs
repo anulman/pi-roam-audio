@@ -1,0 +1,225 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { position, SessionPool } from "../session-clock.ts";
+import { setup } from "./driver-fixture.mjs";
+
+const rights = { guard: "member", manage: true };
+function queue(duration = 1000) {
+	const tracks = [
+		{ key: "a", duration },
+		{ key: "b", duration: 2000 },
+	];
+	let i = 0;
+	return {
+		current: () => tracks[i],
+		next() {
+			if (!tracks[i + 1]) return false;
+			i++;
+			return true;
+		},
+		duration(ms) {
+			tracks[i].duration = ms;
+		},
+	};
+}
+
+test("two queue providers compete for one session only while listeners hold it", () => {
+	const pool = new SessionPool(),
+		a = pool.open("one", queue()),
+		b = pool.open("one", queue()),
+		other = pool.open("other", queue());
+	const p = a.open(),
+		q = b.open();
+	assert(a.report(p, { op: "join" }, 10, rights));
+	assert(other.report(other.open(), { op: "join" }, 10, rights));
+	assert(!b.report(q, { op: "join" }, 10, rights));
+	assert(a.report(p, { op: "ready" }, 20, rights));
+	a.close(p, 40);
+	assert(!p.lease);
+	assert.equal(a.view(p).pos, 20);
+	assert(b.report(q, { op: "join" }, 40, rights));
+	assert(!a.report(p, { op: "join" }, 40, rights));
+	b.dispose();
+	assert(!q.lease);
+	assert(!b.report(q, { op: "ready" }, 45, rights));
+	assert(a.report(a.open(), { op: "join" }, 45, rights));
+});
+test("verified listeners drive speed, freezes, and exactly one timed transition", () => {
+	const provider = queue(),
+		a = new SessionPool().open("one", provider),
+		p = a.open(),
+		q = a.open();
+	const report = (page, op, t) => assert(a.report(page, { op }, t, rights));
+	report(p, "join", 10);
+	report(q, "join", 15);
+	assert.equal(a.delay(50), undefined);
+	report(p, "ready", 50);
+	report(q, "ready", 80);
+	report(p, "stall", 100);
+	assert.equal(position(a.view(p), 1000, 150), 100);
+	assert(a.shared({ op: "rate", rate: 2 }, 150));
+	assert.equal(a.delay(200), 400);
+	report(q, "stall", 200);
+	assert.equal(position(a.view(p), 1000, 600), 200);
+	report(p, "ready", 600);
+	report(q, "ready", 650);
+	assert(!a.advance(999));
+	assert(a.advance(1000));
+	assert(!a.advance(1000));
+	assert.equal(provider.current().key, "b");
+	assert.equal(a.view(q).playing, 0);
+	assert.equal(a.view(q).joined, 2);
+	assert.equal(a.view(q).rate, 2);
+	report(p, "ready", 1100);
+	assert(!a.shared({ op: "reset" }, 1200));
+	assert(a.advance(2100));
+	assert.equal(a.view(p).joined, 0);
+	assert.equal(a.view(p).pos, 2000);
+	assert(!a.report(p, { op: "join" }, 2110, rights));
+	assert(a.shared({ op: "reset" }, 2110));
+	assert.equal(a.view(q).pos, 0);
+});
+test("only a manager can supply missing duration or advance an untimed source", () => {
+	const a = new SessionPool().open("one", queue(0)),
+		p = a.open();
+	const viewer = { ...rights, manage: false };
+	assert(a.report(p, { op: "join" }, 0, viewer));
+	assert(a.report(p, { op: "ready", duration: 1 }, 0, viewer));
+	assert(!a.advance(500));
+	assert(!a.report(p, { op: "ended" }, 500, viewer));
+	assert(a.report(p, { op: "ended" }, 500, rights));
+	assert(!a.report(p, { op: "ended" }, 500, rights));
+});
+function bind(client, listener, provider, leave) {
+	return {
+		start() {
+			const current = {
+				id: provider.current().key,
+				title: "test",
+				size: 42,
+				mime: "audio/flac",
+				available: () => listener.active,
+				read: async () => new Uint8Array(42),
+			};
+			return client.dispatch({ type: "play", selection: { current } });
+		},
+		leave,
+	};
+}
+
+for (const first of ["listener", "audio"])
+	for (const gap of ["resume", "stop", "guard", "pause", "release", "next"])
+		test(`gap ${first} first: ${gap}`, async (t) => {
+			const f = setup();
+			t.after(() => f.grant.abort());
+			navigator.mediaSession = f.media;
+			const { client, el } = f;
+			client.dispatch({ type: "rate", rate: 1.25 });
+			const provider = queue(190000),
+				a = new SessionPool().open("one", provider);
+			let p = a.open();
+			a.shared({ op: "rate", rate: 2 }, 0);
+			const view = () => ({ ...a.view(p), ...rights, ...provider.current(), revision: 1 });
+			const listener = client.listen(view());
+			assert(listener);
+			assert(!client.listen(view()));
+			const source = bind(client, listener, provider, () => client.dispatch({ type: "stop" }));
+			function step(expected) {
+				const action = listener.advance(view(), 1, source);
+				assert.equal(action?.op, expected);
+				if (action) {
+					assert(a.report(p, action, 1, rights));
+					p.seq++;
+				}
+			}
+			step("join");
+			listener.advance(view(), 1, source);
+			await Promise.resolve();
+			f.seek(0);
+			step("ready");
+			assert.equal(el.playbackRate, 2);
+			if (first === "listener") listener.interrupt();
+			assert(f.quarantine(true));
+			if (first === "audio") listener.interrupt();
+			assert.equal(client.snapshot().phase, "buffering");
+			a.close(p, 5);
+			p = a.open();
+			if (gap === "stop") a.shared({ op: "stop" }, 6);
+			if (gap === "pause") f.action("pause");
+			if (gap === "next") {
+				provider.next();
+				a.change(7);
+			}
+			if (gap === "release") listener.release();
+			assert(f.quarantine(false));
+			if (gap === "guard") listener.advance({ ...view(), guard: "new" }, 8, source);
+			else if (gap === "stop" || gap === "release" || gap === "pause") step();
+			else {
+				step("join");
+				assert.equal(el.playbackRate, 0);
+				step(gap === "resume" ? "ready" : undefined);
+			}
+			await Promise.resolve();
+			assert.equal(f.log.filter((x) => x === "play").length, gap === "next" ? 2 : 1);
+			if (gap === "resume" || gap === "next") {
+				assert.equal(client.snapshot().phase, "playing");
+				assert.equal(el.playbackRate, 2);
+				listener.release();
+			} else assert.notEqual(client.snapshot().phase, "playing");
+			assert.equal(client.snapshot().rate, 1.25);
+		});
+
+test("retired session clocks never re-enter their provider", () => {
+	const room = new SessionPool().open("test", { current: () => assert.fail("retired source touched") });
+	room.dispose();
+	assert(!room.shared({ op: "stop" }, 1));
+	assert(!room.advance(3));
+	assert(!room.open().lease);
+});
+
+test("a concurrent end report cannot unseat a listener or skip the next selection", async (t) => {
+	const f = setup();
+	t.after(() => f.grant.abort());
+	navigator.mediaSession = f.media;
+	const provider = queue(0),
+		room = new SessionPool().open("test", provider),
+		page = room.open();
+	const view = () => ({ ...room.view(page), ...provider.current(), ...rights, revision: 1 });
+	const listener = f.client.listen(view());
+	const source = bind(f.client, listener, provider, () => assert.fail("unexpected leave"));
+	const advance = () => listener.advance(view(), 0, source);
+	const accept = (op) => {
+		assert(room.report(page, { op }, 0, rights));
+		page.seq++;
+	};
+	assert.equal(advance().op, "join");
+	accept("join");
+	advance();
+	await Promise.resolve();
+	f.seek(0);
+	assert.equal(advance().op, "ready");
+	accept("ready");
+	f.el.ended = true;
+	f.el.dispatchEvent(new Event("ended"));
+	await Promise.resolve();
+	const ended = advance();
+	assert.equal(ended.op, "ended");
+	assert(!advance());
+	const other = room.open();
+	for (const op of ["join", "ready", "ended"]) assert(room.report(other, { op }, 0, rights));
+	assert(!listener.rejected(ended));
+	advance();
+	await Promise.resolve();
+	f.seek(0);
+	assert.equal(f.client.snapshot().id, "b");
+	assert.equal(advance().op, "ready");
+	accept("ready");
+	assert(listener.active);
+	assert.equal(room.view(page).playing, 1);
+	f.el.ended = true;
+	f.el.dispatchEvent(new Event("ended"));
+	await Promise.resolve();
+	assert(!advance());
+	assert(room.advance(2000));
+	assert(!room.advance(2000));
+});

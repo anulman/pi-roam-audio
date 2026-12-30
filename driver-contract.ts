@@ -1,4 +1,5 @@
 import type { ClientDevices } from "./device-contract.ts";
+import type { Clock, Listener, TransportView } from "./transport-contract.ts";
 export type ReadPurpose = "current" | "prefetch" | "warm";
 export interface MediaFile {
 	available?(): boolean;
@@ -82,6 +83,8 @@ export interface Driver extends EventTarget {
 	readonly signal: AbortSignal;
 	supports?(mime: string, source: "blob" | "range"): boolean;
 	snapshot(): Snapshot;
+	listen?(initial: TransportView): Listener | undefined;
+	position?(clock: Clock, duration: number, now: number): number;
 	continueAfterGap?(id: string): void;
 	dispatch(command: DriverCommand): boolean;
 }

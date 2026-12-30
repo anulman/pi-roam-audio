@@ -1,0 +1,84 @@
+import { assert, choice, host, test } from "@anomaly/tear/mbt";
+import { position, SessionPool } from "../session-clock.ts";
+
+const actions = ["join", "ready", "pause", "stall", "stop", "seek", "fast", "slow", "reset", "close", "wait"] as const;
+const operations = actions.flatMap((op) => [0, 1].map((page) => ({ op, page })));
+const clock = host({
+	open() {
+		const room = new SessionPool().open("test", {
+			current: () => ({ key: "item", duration: 90000 }),
+			duration() {},
+			next: () => false,
+		});
+		const pages = [room.open(), room.open()];
+		const playing = new Set<number>(),
+			joined = new Set<number>();
+		let pos = 0,
+			rate = 1,
+			now = 0;
+		return {
+			step({ op, page }: (typeof operations)[number]) {
+				const p = pages[page]!;
+				now += 100;
+				if (playing.size) pos += 100 * rate;
+				const previous = room.view(p);
+				switch (op) {
+					case "stop":
+						room.shared({ op }, now);
+						playing.clear();
+						joined.clear();
+						break;
+					case "fast":
+					case "slow":
+						rate = op === "fast" ? 2 : 0.5;
+						room.shared({ op: "rate", rate }, now);
+						break;
+					case "reset":
+						if (!joined.size) pos = 0;
+						room.shared({ op }, now);
+						break;
+					case "seek":
+						pos = 500;
+						playing.clear();
+						room.shared({ op, pos }, now);
+						break;
+					case "close":
+						room.close(p, now);
+						pages[page] = room.open();
+						assert(!room.report(p, { op: "join" }, now, { manage: true, guard: "guard" }), "closed lease");
+						playing.delete(page);
+						joined.delete(page);
+						break;
+					case "wait":
+						break;
+					default:
+						room.report(p, { op }, now, { manage: true, guard: "guard" });
+						if (op === "join") joined.add(page);
+						if (op === "ready" && joined.has(page)) playing.add(page);
+						if (op === "stall" || op === "pause") playing.delete(page);
+						if (op === "pause") joined.delete(page);
+				}
+				const after = room.view(pages[page]!);
+				assert(after.playing === playing.size && after.joined === joined.size, "membership");
+				assert(
+					(after.barrier !== previous.barrier) === (op === "stop" || (op === "reset" && !joined.size)),
+					"continuation barrier",
+				);
+				assert(position(after, 90000, now) === pos, "playhead advances only with confirmed output");
+				assert(after.rate === rate, "shared speed");
+			},
+		};
+	},
+	act: (s, op: (typeof operations)[number]) => s.step(op),
+	observe: () => ({}),
+	close() {},
+});
+export default test({
+	id: "session-clock",
+	hosts: { clock },
+	maxSteps: 32,
+	choices: () => operations.map((action) => choice(action)),
+	act(w, op) {
+		w.hosts.clock.send(op);
+	},
+});
