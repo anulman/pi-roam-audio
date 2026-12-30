@@ -88,6 +88,7 @@ export function createDriver(
 	const client = Object.assign(player.events, {
 		position,
 		acceptsFlac,
+		preparedRoute: () => player.preparedRoute(),
 		listen: listeners(player, () => !signal.aborted && current()),
 		...(devices
 			? {
@@ -282,14 +283,14 @@ class Transport {
 		} else if (!this.#frozen && !output.element.paused) this.#pause("paused");
 		return true;
 	}
-	#route() {
+	preparedRoute() {
 		const shared = this.#output?.shared;
 		if (shared && this.#top?.queue?.inline) return shared.gain ? "blob" : "range";
 	}
 	snapshot(): Snapshot {
 		const item = this.#track;
 		const context = this.#output?.shared?.context;
-		const route = this.#voice && this.#route();
+		const route = this.#voice && this.preparedRoute();
 		return Object.freeze({
 			id: item?.items.current.id,
 			phase: this.#frozen ? "buffering" : (item?.phase ?? "idle"),
@@ -829,7 +830,8 @@ class Transport {
 					restore = 0;
 					track.restoring = false;
 				}
-				if (this.#route() && (this.#route() === "blob") !== track.native) throw new UnsupportedStream();
+				if (this.preparedRoute() && (this.preparedRoute() === "blob") !== track.native)
+					throw new UnsupportedStream();
 				return this.#top!.open(
 					file,
 					lifetime,
@@ -847,7 +849,7 @@ class Transport {
 			const open = attached
 				? undefined
 				: item.resolve
-					? item.resolve(lifetime, this.#route(), acceptsFlac).then(load)
+					? item.resolve(lifetime, this.preparedRoute(), acceptsFlac).then(load)
 					: load();
 			if (!attached && !open) throw Error();
 			const promise = open instanceof Promise ? open.then(start) : start(open);
@@ -1051,8 +1053,8 @@ class Transport {
 		if (
 			this.#held ||
 			!valid(items.current) ||
-			(this.#route() === "range" && !!items.current.blob) ||
-			(this.#route() === "blob" && items.current.rangeOnly) ||
+			(this.preparedRoute() === "range" && !!items.current.blob) ||
+			(this.preparedRoute() === "blob" && items.current.rangeOnly) ||
 			items.current.available?.() === false ||
 			!this.#top ||
 			!Number.isFinite(position) ||

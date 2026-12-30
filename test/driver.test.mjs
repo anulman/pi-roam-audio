@@ -328,8 +328,10 @@ test("a server format switch after Voice leaves can select a new native output",
 	assert.equal(f.client.snapshot().phase, "playing");
 	lease.cancel();
 	assert.equal(f.client.snapshot().route, undefined);
+	assert.equal(f.client.preparedRoute(), "range");
 	assert.equal(f.client.snapshot().phase, "playing");
 	f.client.dispatch({ type: "stop" });
+	assert.equal(f.client.preparedRoute(), undefined);
 	assert.ok(start());
 	await new Promise((r) => setImmediate(r));
 	assert.equal(f.client.snapshot().phase, "playing");
@@ -365,6 +367,7 @@ test("native Next cannot replace playing music with a range-only track on a reta
 	assert.equal(f.client.snapshot().route, "blob");
 	for (const step of ["voice", "retained"]) {
 		if (step === "retained") lease.cancel();
+		assert.equal(f.client.preparedRoute(), "blob");
 		f.action("nexttrack");
 		assert.equal(f.client.snapshot().id, "a");
 		assert.equal(f.client.snapshot().phase, "playing");
