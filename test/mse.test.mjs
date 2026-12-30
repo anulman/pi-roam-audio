@@ -128,6 +128,15 @@ test("Voice retains the managed queue target when joining and leaving music", ()
 	}
 });
 
+test("inline lead covers the same wall time at every supported speed", () => {
+	const queue = new Playlist();
+	for (const rate of [0.5, 0.75, 1, 1.5, 2]) {
+		assert.equal(queue.lead(rate, "ahead"), 0.34 * rate);
+		assert.equal(queue.lead(rate, "refill"), 0.27 * rate);
+	}
+	assert.equal(queue.lead(0, "refill"), 0.27);
+});
+
 test("skip lazy neighbors until selected", async (t) => {
 	const f = manager(t);
 	let calls = 0;

@@ -1,5 +1,6 @@
 import { beginRefill, diag, diagnosticScope, refill as trace } from "./diagnostics.ts";
 import type { openFlac } from "./mse-flac.ts";
+import { supportedRate } from "./rate.ts";
 
 export type StreamStage = "header" | "init" | "frames" | "append" | "submitted";
 export const codec = 'audio/mp4; codecs="fLaC"';
@@ -37,6 +38,9 @@ export class Demand extends EventTarget {
 		this.dispatchEvent(new Event("voice"));
 	}
 	readonly policy = managedQueue;
+	lead(rate: number, key: keyof typeof managedQueue) {
+		return this.policy[key] * (supportedRate(rate) ? rate : 1);
+	}
 	prerollThreshold(at: number) {
 		if (!this.#speech) return managedQueue.ahead;
 		return at < 0.1 ? 0.142 : 0.124;
@@ -191,7 +195,7 @@ export async function pump(
 				preroll = true;
 				diag("audio.stream.preroll");
 			}
-			const ahead = level ? policy.ahead : audio.paused ? 0.6 : 4;
+			const ahead = level ? playlist.lead(audio.playbackRate, "ahead") : audio.paused ? 0.6 : 4;
 			if (end - now >= ahead) {
 				priming = false;
 				if (filled) trace("audio.pump.full");

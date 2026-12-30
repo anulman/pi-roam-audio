@@ -59,12 +59,17 @@ class Clock extends EventTarget {
 		this.at = at;
 		send({ type: "land", at, epoch: this.epoch });
 	}
-	cue(end?: number) {
+	cue(end?: number, refresh = false) {
 		clearTimeout(this.#timer);
-		if (this.#end !== end) send({ type: "cue", end, epoch: this.epoch });
+		if (refresh || this.#end !== end) send({ type: "cue", end, epoch: this.epoch });
 		this.#end = end ?? 0;
 		if (!this.#running || !end) return;
-		const ms = refillDelay(this.at, this.currentTime, end - playlist.policy.refill, this.playbackRate);
+		const ms = refillDelay(
+			this.at,
+			this.currentTime,
+			end - playlist.lead(this.playbackRate, "refill"),
+			this.playbackRate,
+		);
 		if (ms === undefined) return;
 		this.#timer = setTimeout(() => {
 			if (this.#running) this.dispatchEvent(new Event("cue"));
@@ -96,7 +101,7 @@ class Clock extends EventTarget {
 			clearTimeout(this.#timer);
 		} else if (advanced || t.type === "playing" || t.type === "cue") this.#running = true;
 		this.#stamp = performance.now();
-		if (t.type === "ratechange" && this.#running && this.#end) this.cue(this.#end);
+		if (t.type === "ratechange" && this.#running && this.#end) this.cue(this.#end, true);
 		const suspended = t.held && !playlist.held;
 		playlist.held = t.held;
 		if (suspended) playlist.dispatchEvent(new Event("hold"));

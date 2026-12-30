@@ -58,10 +58,11 @@ export function nativeCue(
 	life.addEventListener("abort", remove, { once: true });
 	return (end?: number) => {
 		if (end === undefined) published = -1;
-		if (end === cue?.endTime) return;
+		const start = end === undefined ? 0 : Math.max(0, end - playlist.lead(audio.playbackRate, "refill"));
+		if (end === cue?.endTime && start === cue?.startTime) return;
 		remove();
 		if (end === undefined || audio.paused) return;
-		cue = new VTTCue(end - playlist.policy.refill, end, "");
+		cue = new VTTCue(start, end, "");
 		cue.addEventListener(
 			"enter",
 			(e) => {
