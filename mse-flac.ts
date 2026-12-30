@@ -191,8 +191,8 @@ export async function openFlac(file: MediaFile, head: Chunk, signal: AbortSignal
 		reset() {
 			paused();
 		},
-		async segment(seconds: number, stop: AbortSignal, refilling = false) {
-			const at = Math.min(frames - 1, Math.round(seconds * rate));
+		async segment(seconds: number, stop: AbortSignal, refilling = false, initial = false) {
+			const at = Math.min(frames - 1, initial ? Math.floor(seconds * rate) : Math.round(seconds * rate));
 			valid(Number.isSafeInteger(at) && at >= 0);
 			if (gain && level) {
 				loaded ??= predecode(at);

@@ -35,6 +35,7 @@ type Track = {
 	phase: Exclude<Snapshot["phase"], "idle">;
 	reason?: string;
 	started?: boolean;
+	restoring?: boolean;
 	position: number;
 	duration: number;
 };
@@ -480,7 +481,8 @@ class Transport {
 		this.#cancel();
 		const audio = this.#output?.element;
 		audio?.pause();
-		if (audio && audio.readyState > 0 && Number.isFinite(audio.currentTime)) track.position = audio.currentTime;
+		if (!track.restoring && audio && audio.readyState > 0 && Number.isFinite(audio.currentTime))
+			track.position = audio.currentTime;
 		if (cancelLoad && audio?.src) {
 			track.stream.abort();
 			audio.removeAttribute("src");
@@ -540,6 +542,8 @@ class Transport {
 				},
 				{ once: true, signal },
 			);
+			const restore = !element.src && this.#top?.queue && !track.items.current.blob ? track.position : 0;
+			track.restoring = restore > 0;
 			const opening = new AbortController();
 			const abort = () => opening.abort();
 			const start = (url?: string) => {
@@ -561,7 +565,7 @@ class Transport {
 				if (url) {
 					this.#listen(track, element, url);
 					element.src = url;
-					if (track.position > 0) element.currentTime = track.position;
+					if (track.position > 0 && !restore) element.currentTime = track.position;
 				}
 				diag("audio.start.invoke");
 				return element.play();
@@ -580,6 +584,7 @@ class Transport {
 							track.reason = stage;
 							this.#emit();
 						},
+						restore,
 					);
 			if (!element.src && !open) throw Error();
 			const promise = !open || typeof open === "string" ? start(open) : open.then(start);
@@ -600,6 +605,7 @@ class Transport {
 						return;
 					}
 					this.#pending = undefined;
+					track.restoring = false;
 					track.started = true;
 					this.#phase(track, "playing");
 				},
@@ -644,7 +650,7 @@ class Transport {
 			);
 		const progress = () => {
 			if (Number.isFinite(element.duration) && element.duration > 0) track.duration = element.duration;
-			if (Number.isFinite(element.currentTime)) track.position = element.currentTime;
+			if (!track.restoring && Number.isFinite(element.currentTime)) track.position = element.currentTime;
 			this.#emit();
 		};
 		on("loadedmetadata", progress);
@@ -783,7 +789,7 @@ class Transport {
 			diag("audio.driver.wait-running");
 			return;
 		}
-		const pos = this.#output?.element.currentTime ?? track?.position ?? 0;
+		const pos = track?.restoring ? track.position : (this.#output?.element.currentTime ?? track?.position ?? 0);
 		if (name === "seek" || name === "forward" || name === "backward") {
 			const at = name === "seek" ? seconds : pos + (name === "forward" ? 1 : -1) * (seconds ?? 10);
 			if (at !== undefined) this.dispatch({ type: "seek", position: at });
@@ -838,7 +844,12 @@ class Transport {
 				)
 					return false;
 				try {
-					el.currentTime = Math.max(0, Math.min(track.duration, command.position));
+					const at = Math.max(0, Math.min(track.duration, command.position));
+					el.currentTime = at;
+					if (track.restoring) {
+						track.position = at;
+						this.#top?.queue?.dispatchEvent(new Event("seek"));
+					}
 					return true;
 				} catch {
 					return false;

@@ -23,6 +23,7 @@ export class Top extends EventTarget {
 		audio: HTMLAudioElement,
 		failed: () => void,
 		stage: (name: StreamStage) => void = () => {},
+		initial = 0,
 	): string | Promise<string> {
 		this.signal.throwIfAborted();
 		signal.throwIfAborted();
@@ -45,7 +46,7 @@ export class Top extends EventTarget {
 			const result = file.blob(lifetime);
 			return result instanceof Blob ? publish(result) : result.then(publish);
 		}
-		return this.queue.open(file, AbortSignal.any([signal, this.signal]), audio, failed, stage);
+		return this.queue.open(file, AbortSignal.any([signal, this.signal]), audio, failed, stage, initial);
 	}
 	dispose() {
 		this.queue.select();

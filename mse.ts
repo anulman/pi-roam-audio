@@ -129,6 +129,7 @@ export class Playlist extends EventTarget {
 		audio: HTMLAudioElement,
 		failed: () => void,
 		stage: (name: StreamStage) => void,
+		initial = 0,
 	) {
 		const type = engine();
 		if (!type || file.mime !== "audio/flac") throw new UnsupportedStream();
@@ -161,6 +162,7 @@ export class Playlist extends EventTarget {
 					stage,
 					this.inline ? () => this.#level : undefined,
 					this,
+					initial,
 				).catch(() => {
 					if (!life.aborted) failed();
 				});
@@ -221,7 +223,24 @@ async function pump(
 	stage: (name: StreamStage) => void,
 	level: (() => number) | undefined,
 	playlist: Playlist,
+	initial: number,
 ) {
+	let restore = initial;
+	let landing = false;
+	if (restore) {
+		const supersede = () => {
+			restore = 0;
+			landing = false;
+		};
+		playlist.addEventListener("seek", supersede, { once: true, signal: life });
+		audio.addEventListener(
+			"seeking",
+			() => {
+				restore = 0;
+			},
+			{ once: true, signal: life },
+		);
+	}
 	stage("header");
 	const track = await slot.promote(life, level);
 	life.throwIfAborted();
@@ -233,6 +252,7 @@ async function pump(
 	let task: AbortController | undefined;
 	let dirty = false;
 	let submitted = false;
+	restore = Math.min(restore, Math.max(0, track.duration - 0.0001));
 	let seeking = false;
 	let discard = false;
 	let priming = false;
@@ -305,7 +325,7 @@ async function pump(
 				trace("audio.pump.paused");
 				return;
 			}
-			const now = Math.max(0, Math.min(track.duration - 0.0001, Math.max(consumed, audio.currentTime)));
+			const now = Math.max(0, Math.min(track.duration - 0.0001, restore || Math.max(consumed, audio.currentTime)));
 			const end = covering(buffer.buffered, now);
 			if (end >= track.duration - 0.00005) {
 				trace("audio.pump.ended");
@@ -349,7 +369,7 @@ async function pump(
 			if (afterWait()) trace("audio.after.need");
 			let segment: Awaited<ReturnType<typeof track.segment>>;
 			try {
-				segment = await track.segment(end, signal, filled);
+				segment = await track.segment(end, signal, filled, restore > 0);
 				signal.throwIfAborted();
 				got?.(filled ? "audio.segment.ready" : undefined);
 			} catch (error) {
@@ -362,6 +382,20 @@ async function pump(
 				await update(buffer, life, () => buffer.remove(now + 7, Infinity));
 			signal.throwIfAborted();
 			if (!submitted) stage("append");
+			signal.throwIfAborted();
+			if (restore && segment.start === 0 && !audio.muted) {
+				audio.muted = true;
+				if (!audio.muted) throw Error("Cannot silence start packet");
+				const release = () => {
+					if (!life.aborted && (restore || audio.seeking)) return;
+					audio.removeEventListener("seeked", release);
+					life.removeEventListener("abort", release);
+					if (life.aborted) audio.pause();
+					audio.muted = false;
+				};
+				life.addEventListener("abort", release, { once: true });
+				audio.addEventListener("seeked", release, { signal: life });
+			}
 			const appended = beginRefill("audio.pending.append", signal);
 			if (filled) trace("audio.append.request");
 			try {
@@ -385,6 +419,15 @@ async function pump(
 			if (!signal.aborted && afterWait()) {
 				trace("audio.after.submitted");
 				coverage(audio);
+			}
+			signal.throwIfAborted();
+			if (restore > 0) {
+				if (audio.paused || audio.seeking) return;
+				if (covering(buffer.buffered, restore) <= restore) throw Error("Missing start position");
+				consumed = restore;
+				landing = true;
+				restore = 0;
+				audio.currentTime = consumed;
 			}
 			if (!submitted) {
 				submitted = true;
@@ -440,6 +483,7 @@ async function pump(
 		audio.addEventListener(
 			name,
 			() => {
+				if (name === "seeked") landing = false;
 				const scope = diagnosticScope();
 				if (scope) {
 					trace(`audio.wake.${name}`);
@@ -463,6 +507,10 @@ async function pump(
 	audio.addEventListener(
 		"seeking",
 		() => {
+			if (landing) {
+				landing = false;
+				return;
+			}
 			trace("audio.pump.seek");
 			const scope = diagnosticScope();
 			if (scope) waiting.delete(scope);
