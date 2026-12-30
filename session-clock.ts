@@ -1,5 +1,5 @@
 import { supportedRate } from "./rate.ts";
-import type { Clock, Page, QueueProvider, SessionTransport } from "./transport-contract.ts";
+import type { Clock, Page, QueueProvider, SessionTransport, Speed } from "./transport-contract.ts";
 
 const limit = 2_147_483_647;
 export function position(clock: Clock, duration: number, now: number) {
@@ -7,10 +7,29 @@ export function position(clock: Clock, duration: number, now: number) {
 	return Math.min(duration || limit, clock.pos + Math.floor(elapsed));
 }
 
+function capability(speed?: Speed): Speed | undefined {
+	if (!speed || typeof speed !== "object") return;
+	if ("options" in speed) {
+		if ("min" in speed || "max" in speed || !Array.isArray(speed.options)) return;
+		const options = [...new Set(speed.options)];
+		if (options.length > 1 && options.includes(1) && options.every(supportedRate))
+			return Object.freeze({ options: Object.freeze(options) });
+		return;
+	}
+	const { min, max } = speed;
+	if (supportedRate(min) && supportedRate(max) && min <= 1 && max >= 1 && min < max)
+		return Object.freeze({ min, max });
+}
+function accepts(speed: Speed | undefined, rate: number) {
+	if (!speed || !supportedRate(rate)) return false;
+	return "options" in speed ? speed.options.includes(rate) : rate >= speed.min && rate <= speed.max;
+}
+
 export class SessionPool {
 	#owners = new Map<string, SessionTransport>();
 	open(session: string, provider: QueueProvider, releaseRoom?: () => void) {
 		const state: Clock = { epoch: 0, barrier: crypto.randomUUID(), pos: 0, at: 0, rate: 1, playing: 0, joined: 0 };
+		const speed = capability(provider.speed);
 		const saved = provider.resume;
 		if (saved) {
 			const track = provider.current();
@@ -22,7 +41,7 @@ export class SessionPool {
 				supportedRate(saved.rate)
 			) {
 				state.pos = saved.pos;
-				state.rate = saved.rate;
+				if (accepts(speed, saved.rate)) state.rate = saved.rate;
 			}
 		}
 		const pages = new Set<Page>();
@@ -65,6 +84,9 @@ export class SessionPool {
 			return provider.next() ? move(now, 0) : move(now, end, true);
 		};
 		const transport: SessionTransport = {
+			get speed() {
+				return speed;
+			},
 			get epoch() {
 				return state.epoch;
 			},
@@ -115,7 +137,7 @@ export class SessionPool {
 					case "reset":
 						return !state.joined && move(now, 0, true);
 					case "rate":
-						if (c.rate === undefined || !supportedRate(c.rate)) return false;
+						if (c.rate === undefined || !accepts(speed, c.rate)) return false;
 						anchor(now);
 						state.rate = c.rate;
 						return true;

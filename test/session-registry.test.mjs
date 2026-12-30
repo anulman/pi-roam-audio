@@ -66,7 +66,10 @@ test("late providers, exact pins and stale session ports on a Chord host", async
 	assert(first && other && first !== other);
 	const provider = { current: () => ({ key: "track", duration: 1000 }) };
 	const room = first.open("a", provider),
-		b = other.open("a", provider);
+		b = other.open("a", { ...provider, speed: { options: [1, 1.5, 2] } });
+	assert(!room.shared({ op: "rate", rate: 1.5 }, 0));
+	assert(b.shared({ op: "rate", rate: 1.5 }, 0));
+	assert(!b.shared({ op: "rate", rate: 1.25 }, 0));
 	assert(!first.open("a", provider));
 	const join = (r) => r.report(r.open(), { op: "join" }, 0, { manage: true, guard: "session" });
 	assert(join(room));

@@ -11,6 +11,7 @@ function queue(duration = 1000) {
 	];
 	let i = 0;
 	return {
+		speed: { min: 0.5, max: 2 },
 		current: () => tracks[i],
 		next() {
 			if (!tracks[i + 1]) return false;
@@ -267,4 +268,43 @@ test("restore accepts unknown duration and exact end but rejects invalid checkpo
 		{ pos: 1001, rate: 2 },
 	])
 		assert.deepEqual(read(1000, resume), { pos: 0, rate: 1, playing: false });
+});
+
+test("fixed, ranged and discrete speed providers retain position across policy changes", () => {
+	const pool = new SessionPool();
+	const resume = { pos: 230, rate: 1.75 };
+	const fixed = pool.open("music", { ...queue(), speed: undefined, resume });
+	assert.equal(fixed.speed, undefined);
+	for (const rate of [0.5, 1, 1.75, 2]) assert(!fixed.shared({ op: "rate", rate }, 60));
+	assert.deepEqual(fixed.snapshot(100), { pos: 230, rate: 1, playing: false });
+	const ranged = pool.open("range", { ...queue(), speed: { min: 0.8, max: 1.8 }, resume });
+	assert.deepEqual(ranged.snapshot(100), { pos: 230, rate: 1.75, playing: false });
+	for (const rate of [0.8, 1.03, 1.8]) assert(ranged.shared({ op: "rate", rate }, 100));
+	for (const rate of [0.75, 1.81, "1.5", NaN]) assert(!ranged.shared({ op: "rate", rate }, 101));
+	const options = [1, 1.25, 1.5];
+	const discrete = pool.open("spoken", { ...queue(), speed: { options }, resume });
+	options.push(1.75);
+	assert.deepEqual(discrete.speed, { options: [1, 1.25, 1.5] });
+	assert.deepEqual(discrete.snapshot(100), { pos: 230, rate: 1, playing: false });
+	const a = discrete.open(),
+		b = discrete.open();
+	for (const p of [a, b]) for (const op of ["join", "ready"]) assert(discrete.report(p, { op }, 100, rights));
+	assert(discrete.shared({ op: "rate", rate: 1.5 }, 110));
+	assert(!discrete.shared({ op: "rate", rate: 1.75 }, 120));
+	for (const p of [a, b]) assert.equal(position(discrete.view(p), 1000, 210), 390);
+});
+test("invalid or single-speed policies expose no speed controls", () => {
+	for (const speed of [
+		{ min: 0, max: 2 },
+		{ min: 1.1, max: 1.5 },
+		{ min: 0.5, max: 3 },
+		{ options: [1, 1] },
+		{ options: [1, NaN] },
+		{ options: [0.75, 1.5] },
+		{ options: [1, 2], min: 1, max: 2 },
+	]) {
+		const room = new SessionPool().open("fixed", { ...queue(), speed });
+		assert.equal(room.speed, undefined);
+		assert(!room.shared({ op: "rate", rate: 1.5 }, 0));
+	}
 });

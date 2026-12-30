@@ -13,14 +13,17 @@ const actions = [
 	"reset",
 	"close",
 	"restart",
+	"restrict",
 	"wait",
 ] as const;
 const operations = actions.flatMap((op) => [0, 1].map((page) => ({ op, page })));
 const clock = host({
 	open() {
+		let restricted = false;
 		const open = (resume?: { pos: number; rate: number }) =>
 			new SessionPool().open("test", {
 				resume,
+				speed: restricted ? undefined : { options: [0.5, 1, 2] },
 				current: () => ({ key: "item", duration: 90000 }),
 				duration() {},
 				next: () => false,
@@ -45,10 +48,12 @@ const clock = host({
 						joined.clear();
 						break;
 					case "fast":
-					case "slow":
-						rate = op === "fast" ? 2 : 0.5;
-						room.shared({ op: "rate", rate }, now);
+					case "slow": {
+						const requested = op === "fast" ? 2 : 0.5;
+						assert(room.shared({ op: "rate", rate: requested }, now) === !restricted, "provider speed");
+						if (!restricted) rate = requested;
 						break;
+					}
 					case "reset":
 						if (!joined.size) pos = 0;
 						room.shared({ op }, now);
@@ -58,9 +63,14 @@ const clock = host({
 						playing.clear();
 						room.shared({ op, pos }, now);
 						break;
+					case "restrict":
 					case "restart": {
 						const saved = room.snapshot(now)!;
 						assert(saved.playing === Boolean(playing.size), "checkpoint cadence");
+						if (op === "restrict") {
+							restricted = !restricted;
+							rate = 1;
+						}
 						room.dispose();
 						room = open(saved);
 						pages = [room.open(), room.open()];
@@ -90,7 +100,7 @@ const clock = host({
 				assert(after.playing === playing.size && after.joined === joined.size, "membership");
 				assert(
 					(after.barrier !== previous.barrier) ===
-						(op === "restart" || op === "stop" || (op === "reset" && !joined.size)),
+						(op === "restrict" || op === "restart" || op === "stop" || (op === "reset" && !joined.size)),
 					"continuation barrier",
 				);
 				assert(position(after, 90000, now) === pos, "playhead advances only with confirmed output");
