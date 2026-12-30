@@ -4,9 +4,9 @@ import { openFlac } from "../mse-flac.ts";
 import { MseGain } from "../mse-gain.ts";
 import { page } from "../mse-read.ts";
 
-function silence() {
+function silence(blocks = 512) {
 	const sampleRate = 44100;
-	const frames = 512 * 512;
+	const frames = 512 * blocks;
 	const head = Buffer.alloc(42);
 	head.write("fLaC");
 	head.writeUInt32BE(0x80000022, 4);
@@ -54,4 +54,80 @@ test("cold seek can feed the next 650ms from one range while its successor is pe
 	}
 	assert(pending.at(-1).aborted);
 	await decode;
+});
+
+for (const playing of [true, false])
+	test(`inline ranges stop at the compressed window, playing=${playing}`, async () => {
+		const data = silence(1024);
+		const calls = [];
+		const life = new AbortController();
+		const file = {
+			size: data.length,
+			async read(offset, count, signal) {
+				calls.push([offset, count]);
+				signal.throwIfAborted();
+				return data.subarray(offset, offset + count);
+			},
+		};
+		const stream = await openFlac(file, data.subarray(0, page), life.signal, () => 1);
+		await stream.segment(0, life.signal, false, false, playing);
+		await new Promise((resolve) => setImmediate(resolve));
+		assert.deepEqual(
+			calls,
+			Array.from({ length: playing ? 6 : 1 }, (_, i) => [(i + 1) * page, page]),
+		);
+		stream.reset();
+		life.abort();
+	});
+
+test("a failed speculative range cannot discard earlier complete pages or start retries", async () => {
+	const data = silence();
+	const life = new AbortController();
+	const offsets = [];
+	const file = {
+		size: data.length,
+		async read(offset, count) {
+			offsets.push(offset);
+			if (offset === 5 * page) throw Error("offline");
+			return data.subarray(offset, offset + count);
+		},
+	};
+	const stream = await openFlac(file, data.subarray(0, page), life.signal, () => 1);
+	let end = (await stream.segment(0, life.signal)).end;
+	await new Promise((resolve) => setImmediate(resolve));
+	assert.equal(offsets.length, 5);
+	await assert.rejects(async () => {
+		while (end < stream.duration) end = (await stream.segment(end, life.signal)).end;
+	});
+	assert(end > 3 && end < 5);
+	assert.deepEqual(offsets, [page, 2 * page, 3 * page, 4 * page, 5 * page]);
+	life.abort();
+});
+
+test("reset aborts the sole speculative pull and ignores its late reply", async () => {
+	const data = silence();
+	const life = new AbortController();
+	const hold = Promise.withResolvers();
+	const requests = [];
+	const file = {
+		size: data.length,
+		async read(offset, count, signal) {
+			requests.push({ offset, signal });
+			if (requests.length === 2) await hold.promise;
+			return data.subarray(offset, offset + count);
+		},
+	};
+	const stream = await openFlac(file, data.subarray(0, page), life.signal, () => 1);
+	await stream.segment(0, life.signal);
+	await new Promise((resolve) => setImmediate(resolve));
+	assert.equal(requests.length, 2);
+	stream.reset();
+	assert(requests[1].signal.aborted);
+	hold.resolve();
+	await new Promise((resolve) => setImmediate(resolve));
+	assert.equal(requests.length, 2);
+	const resumed = await stream.segment(3.47, life.signal);
+	assert(resumed.start <= 3.47 && resumed.end > 3.47);
+	assert(requests[2].offset > 3 * page && !requests[2].signal.aborted);
+	life.abort();
 });
