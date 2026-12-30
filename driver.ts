@@ -885,20 +885,21 @@ class Transport {
 		}
 	}
 	#listen(track: Track, element: HTMLAudioElement, url: MediaInput) {
-		const on = (name: string, handler: () => void) =>
-			element.addEventListener(
-				name,
-				() => {
-					if (
-						this.#track === track &&
-						!track.stream.signal.aborted &&
-						(element.srcObject || element.src) === url &&
-						this.#live()
-					)
-						handler();
-				},
-				{ signal: track.stream.signal },
-			);
+		const on = (name: string, handler: () => void) => {
+			const run = () => {
+				if (
+					this.#track === track &&
+					!track.stream.signal.aborted &&
+					(element.srcObject || element.src) === url &&
+					this.#live()
+				)
+					handler();
+			};
+			const afterNativeEnd = name === "ended" && typeof url !== "string";
+			element.addEventListener(name, afterNativeEnd ? () => setTimeout(run, 0) : run, {
+				signal: track.stream.signal,
+			});
+		};
 		const progress = () => {
 			if (Number.isFinite(element.duration) && element.duration > 0) track.duration = element.duration;
 			if (!track.restoring && Number.isFinite(element.currentTime)) track.position = element.currentTime;

@@ -371,3 +371,34 @@ test("native Next cannot replace playing music with a range-only track on a reta
 	}
 	f.grant.abort();
 });
+
+for (const beforeTurn of ["continue", "pause", "stop", "revoke", "replace"]) {
+	test(`worker rollover leaves the native ended task and respects ${beforeTurn}`, async (t) => {
+		const f = setup();
+		t.after(() => f.grant.abort());
+		f.frame.open = (_file, signal) => {
+			const handle = {};
+			f.el.srcObject = handle;
+			signal.addEventListener("abort", () => {
+				if (f.el.srcObject === handle) f.el.srcObject = null;
+			});
+			return handle;
+		};
+		await playing(f);
+		const plays = () => f.log.filter((v) => v === "play").length;
+		assert.equal(plays(), 1);
+		f.el.ended = true;
+		f.el.dispatchEvent(new Event("ended"));
+		await Promise.resolve();
+		assert.equal(plays(), 1);
+		assert.equal(f.client.snapshot().id, "A");
+		if (beforeTurn === "revoke") f.grant.abort();
+		else if (beforeTurn === "replace") f.action("nexttrack");
+		else if (beforeTurn !== "continue") f.action(beforeTurn);
+		await new Promise((r) => setTimeout(r, 0));
+		const moved = beforeTurn === "continue" || beforeTurn === "replace";
+		assert.equal(plays(), moved ? 2 : 1);
+		assert.equal(f.el.muted, false);
+		if (moved) assert.equal(f.client.snapshot().id, "B");
+	});
+}
