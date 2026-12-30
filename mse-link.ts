@@ -38,7 +38,7 @@ export type Input =
 	| { type: "silenced" };
 export type Output =
 	| { type: "ready"; handle: MediaSourceHandle }
-	| { type: "error" | "cancel" | "silence" }
+	| { type: "closed" | "error" | "cancel" | "silence" }
 	| { type: "stage"; stage: StreamStage }
 	| { type: "read"; id: number; epoch: number; offset: number; length: number; purpose: ReadPurpose }
 	| { type: "land"; at: number; epoch: number }

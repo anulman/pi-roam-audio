@@ -28,7 +28,14 @@ function prepare(managed: boolean) {
 	const { handle } = source as MediaSource & { handle: MediaSourceHandle };
 	if (!handle) return fail();
 	source.addEventListener("sourceopen", () => opened.resolve(), { once: true });
-	source.addEventListener("sourceclose", fail, { once: true });
+	source.addEventListener(
+		"sourceclose",
+		() => {
+			life.abort();
+			send({ type: "closed" });
+		},
+		{ once: true },
+	);
 	send({ type: "ready", handle });
 }
 class Clock extends EventTarget {

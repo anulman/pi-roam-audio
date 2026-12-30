@@ -291,3 +291,39 @@ for (const op of ["pause", "ratechange"])
 		assert.deepEqual(removed, [[1.27, Infinity]]);
 		life.abort();
 	});
+
+for (const outcome of ["closed", "error", "timeout"]) {
+	test(`ended worker releases the element before retirement on ${outcome}`, async (t) => {
+		const { audio, worker, open, stop, calls, events } = fixture(t);
+		worker.reply({ type: "ready", handle: {} });
+		open();
+		await settle();
+		t.mock.timers.enable({ apis: ["setTimeout"] });
+		audio.ended = true;
+		stop.abort();
+		assert.equal(audio.srcObject, null);
+		assert(!worker.stopped);
+		const next = {};
+		audio.srcObject = next;
+		worker.reply(request());
+		worker.reply({ type: "land", epoch: 0, at: 100 });
+		worker.reply({ type: "stage", stage: "header" });
+		assert.equal(calls.length, 1);
+		assert.equal(audio.currentTime, 1);
+		assert(!worker.stopped);
+		if (outcome === "timeout") t.mock.timers.tick(500);
+		else worker.reply({ type: outcome });
+		assert(worker.stopped);
+		assert.equal(audio.srcObject, next);
+		assert.deepEqual(events, []);
+	});
+}
+
+test("unexpected worker source closure still fails active playback", async (t) => {
+	const { worker, open, events } = fixture(t);
+	worker.reply({ type: "ready", handle: {} });
+	open();
+	await settle();
+	worker.reply({ type: "closed" });
+	assert.deepEqual(events, ["failed"]);
+});

@@ -199,8 +199,18 @@ class StreamWorker {
 		life.addEventListener(
 			"abort",
 			() => {
+				const ended = player.srcObject === handle && audio.ended;
 				if (player.srcObject === handle) player.srcObject = null;
-				worker.terminate();
+				if (!ended) return worker.terminate();
+				const finish = () => {
+					clearTimeout(deadline);
+					worker.terminate();
+				};
+				const deadline = setTimeout(finish, 500);
+				worker.onerror = worker.onmessageerror = finish;
+				worker.onmessage = ({ data }: MessageEvent<Output>) => {
+					if (data.type === "closed" || data.type === "error") finish();
+				};
 			},
 			{ once: true },
 		);
@@ -249,6 +259,7 @@ class StreamWorker {
 					case "stage":
 						stage(data.stage);
 						break;
+					case "closed":
 					case "error":
 						fail();
 						break;
