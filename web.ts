@@ -99,7 +99,10 @@ export default defineFacet((host, self) => {
 					page.usableRegistry(PageConnection)?.value === "connected" &&
 					allowed() &&
 					result.kind === "done" &&
-					JSON.stringify(result.value) === JSON.stringify(sources)
+					result.value.length === sources.length &&
+					sources.every(({ id, url, commit }) =>
+						result.value.some((row) => row.id === id && row.url === url && row.commit === commit),
+					)
 				);
 			};
 			if (routes.held) {

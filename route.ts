@@ -109,8 +109,7 @@ export function route(
 		driver(key, permission) {
 			const signal = bind(key, permission);
 			if (!signal) return;
-			driver = createDriver(signal, valid, mix, devices);
-			Object.defineProperty(driver.client, "continuity", { value: continuity });
+			driver = createDriver(signal, valid, mix, devices, undefined, continuity);
 			return driver.client;
 		},
 		client: (key, receiver, permission) => bind(key, permission, receiver),

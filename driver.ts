@@ -74,10 +74,20 @@ export function createDriver(
 	mix: AudioMix,
 	devices?: DeviceHub,
 	frame = Top.create(),
+	continuity?: Driver["continuity"],
 ) {
 	const player = new Transport(signal, current, mix, frame, devices);
 	const client = Object.assign(player.events, {
-		...(devices ? { devices: devices.client(signal, current, () => player.prepare()) } : {}),
+		...(devices
+			? {
+					devices: devices.client(
+						signal,
+						() => current() && (!continuity || continuity.state === "live"),
+						() => player.prepare(),
+					),
+				}
+			: {}),
+		continuity,
 		signal,
 		snapshot: () => player.snapshot(),
 		dispatch: (command: DriverCommand) => player.dispatch(command),
@@ -805,12 +815,12 @@ class Transport {
 	#select(items: Selection, position: number, play: boolean, first: boolean) {
 		if (
 			this.#held ||
+			!valid(items.current) ||
 			items.current.available?.() === false ||
 			!this.#ready ||
 			!this.#top ||
 			!Number.isFinite(position) ||
-			position < 0 ||
-			!valid(items.current)
+			position < 0
 		)
 			return false;
 		this.prepare();
@@ -854,7 +864,17 @@ class Transport {
 	};
 	dispatch(command: DriverCommand): boolean {
 		if (!this.#live()) return false;
-		if (this.#held && command.type !== "pause" && command.type !== "stop") return false;
+		if (this.#held && command.type !== "pause" && command.type !== "stop") {
+			if (command.type !== "configure") return false;
+			const old = this.#policy;
+			if ((old.shared && !command.shared) || (old.ranges && !command.ranges)) this.#release();
+			else if (old.lock && !command.lock) {
+				this.#policy = { ...old, lock: false };
+				this.#pause("paused");
+				this.#controls.dispose();
+			}
+			return false;
+		}
 		const track = this.#track;
 		if (this.#continuation && command.type !== "configure" && command.type !== "queue") this.#pause("paused");
 		switch (command.type) {
