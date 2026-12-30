@@ -174,6 +174,7 @@ test("retired session clocks never re-enter their provider", () => {
 	room.dispose();
 	assert(!room.shared({ op: "stop" }, 1));
 	assert(!room.advance(3));
+	assert.equal(room.snapshot(4), undefined);
 	assert(!room.open().lease);
 });
 
@@ -222,4 +223,48 @@ test("a concurrent end report cannot unseat a listener or skip the next selectio
 	assert(!advance());
 	assert(room.advance(2000));
 	assert(!room.advance(2000));
+});
+
+test("a checkpoint projects elapsed media but cannot restore membership or authority", () => {
+	const a = new SessionPool().open("alpha", queue(30000));
+	const p = a.open();
+	assert(a.shared({ op: "rate", rate: 2 }, 40));
+	assert(a.report(p, { op: "join" }, 50, rights));
+	assert(a.report(p, { op: "ready" }, 90, rights));
+	const before = a.view(p);
+	const checkpoint = a.snapshot(5090);
+	assert.deepEqual(checkpoint, { pos: 10000, rate: 2, playing: true });
+	assert.deepEqual(a.view(p), before);
+	const restored = new SessionPool().open("alpha", { ...queue(30000), resume: { ...before, ...checkpoint } });
+	const fresh = restored.open();
+	const view = restored.view(fresh);
+	assert.notEqual(view.lease, before.lease);
+	assert.notEqual(view.barrier, before.barrier);
+	assert.equal(view.local, "paused");
+	assert.equal(view.joined, 0);
+	assert.equal(view.playing, 0);
+	assert.equal(restored.delay(0), undefined);
+	assert(!restored.advance(50000));
+	assert(!restored.report(p, { op: "ready" }, 100, rights));
+	assert(!restored.report(fresh, { op: "join", guard: rights.guard, barrier: before.barrier }, 200, rights));
+	assert.deepEqual(restored.snapshot(50000), { pos: 10000, rate: 2, playing: false });
+	assert(restored.report(fresh, { op: "join" }, 50000, rights));
+	assert(restored.report(fresh, { op: "ready" }, 50050, rights));
+	assert(restored.shared({ op: "stop" }, 50100));
+	assert.deepEqual(restored.snapshot(60000), { pos: 10100, rate: 2, playing: false });
+	assert(restored.shared({ op: "reset" }, 60100));
+	assert.deepEqual(restored.snapshot(60200), { pos: 0, rate: 2, playing: false });
+});
+test("restore accepts unknown duration and exact end but rejects invalid checkpoints", () => {
+	const read = (duration, resume) => new SessionPool().open("test", { ...queue(duration), resume }).snapshot(5000);
+	for (const duration of [0, 1000])
+		assert.deepEqual(read(duration, { pos: 1000, rate: 0.5 }), { pos: 1000, rate: 0.5, playing: false });
+	for (const resume of [
+		{ pos: 1, rate: 0 },
+		{ pos: 1, rate: 3 },
+		{ pos: -1, rate: 1 },
+		{ pos: 1.1, rate: 1 },
+		{ pos: 1001, rate: 2 },
+	])
+		assert.deepEqual(read(1000, resume), { pos: 0, rate: 1, playing: false });
 });

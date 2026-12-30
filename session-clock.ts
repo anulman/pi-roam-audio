@@ -11,6 +11,20 @@ export class SessionPool {
 	#owners = new Map<string, SessionTransport>();
 	open(session: string, provider: QueueProvider, releaseRoom?: () => void) {
 		const state: Clock = { epoch: 0, barrier: crypto.randomUUID(), pos: 0, at: 0, rate: 1, playing: 0, joined: 0 };
+		const saved = provider.resume;
+		if (saved) {
+			const track = provider.current();
+			if (
+				track &&
+				Number.isSafeInteger(saved.pos) &&
+				saved.pos >= 0 &&
+				saved.pos <= (track.duration || limit) &&
+				supportedRate(saved.rate)
+			) {
+				state.pos = saved.pos;
+				state.rate = saved.rate;
+			}
+		}
 		const pages = new Set<Page>();
 		let retired = false;
 		const here = (now: number) => position(state, provider.current()?.duration ?? 0, now);
@@ -66,6 +80,10 @@ export class SessionPool {
 			},
 			view(page) {
 				return { ...page, ...state };
+			},
+			snapshot(now) {
+				if (retired) return;
+				return { pos: state.playing ? here(now) : state.pos, rate: state.rate, playing: state.playing > 0 };
 			},
 			delay(now) {
 				if (retired || !state.playing) return;

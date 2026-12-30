@@ -1,16 +1,32 @@
 import { assert, choice, host, test } from "@anomaly/tear/mbt";
 import { position, SessionPool } from "../session-clock.ts";
 
-const actions = ["join", "ready", "pause", "stall", "stop", "seek", "fast", "slow", "reset", "close", "wait"] as const;
+const actions = [
+	"join",
+	"ready",
+	"pause",
+	"stall",
+	"stop",
+	"seek",
+	"fast",
+	"slow",
+	"reset",
+	"close",
+	"restart",
+	"wait",
+] as const;
 const operations = actions.flatMap((op) => [0, 1].map((page) => ({ op, page })));
 const clock = host({
 	open() {
-		const room = new SessionPool().open("test", {
-			current: () => ({ key: "item", duration: 90000 }),
-			duration() {},
-			next: () => false,
-		});
-		const pages = [room.open(), room.open()];
+		const open = (resume?: { pos: number; rate: number }) =>
+			new SessionPool().open("test", {
+				resume,
+				current: () => ({ key: "item", duration: 90000 }),
+				duration() {},
+				next: () => false,
+			});
+		let room = open();
+		let pages = [room.open(), room.open()];
 		const playing = new Set<number>(),
 			joined = new Set<number>();
 		let pos = 0,
@@ -42,6 +58,18 @@ const clock = host({
 						playing.clear();
 						room.shared({ op, pos }, now);
 						break;
+					case "restart": {
+						const saved = room.snapshot(now)!;
+						assert(saved.playing === Boolean(playing.size), "checkpoint cadence");
+						room.dispose();
+						room = open(saved);
+						pages = [room.open(), room.open()];
+						assert(!room.report(p, { op: "join" }, now, { manage: true, guard: "guard" }), "retired lease");
+						joined.clear();
+						playing.clear();
+						now = 0;
+						break;
+					}
 					case "close":
 						room.close(p, now);
 						pages[page] = room.open();
@@ -61,7 +89,8 @@ const clock = host({
 				const after = room.view(pages[page]!);
 				assert(after.playing === playing.size && after.joined === joined.size, "membership");
 				assert(
-					(after.barrier !== previous.barrier) === (op === "stop" || (op === "reset" && !joined.size)),
+					(after.barrier !== previous.barrier) ===
+						(op === "restart" || op === "stop" || (op === "reset" && !joined.size)),
 					"continuation barrier",
 				);
 				assert(position(after, 90000, now) === pos, "playhead advances only with confirmed output");
