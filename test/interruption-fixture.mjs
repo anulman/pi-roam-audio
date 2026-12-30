@@ -2,7 +2,7 @@ import { createDuplex } from "../duplex/index.ts";
 import { voiceSystem } from "../system.ts";
 import { setup } from "./driver-fixture.mjs";
 
-export async function muted(mode = "playing", hardware = false) {
+export async function muted(mode = "playing", hardware = false, startMuted = true) {
 	const f = setup();
 	const voice = new AbortController();
 	const room = { online: true, owner: true, awaiting: false };
@@ -62,8 +62,10 @@ export async function muted(mode = "playing", hardware = false) {
 		f.seek(34);
 		if (mode === "paused") f.action("pause");
 	}
-	if (hardware) f.action("togglemicrophone", { isActivating: false });
-	else duplex.dispatch({ type: "mute", muted: true });
+	if (startMuted) {
+		if (hardware) f.action("togglemicrophone", { isActivating: false });
+		else duplex.dispatch({ type: "mute", muted: true });
+	}
 	f.visibility("hidden");
 	const paused = () => {
 		f.el.paused = true;

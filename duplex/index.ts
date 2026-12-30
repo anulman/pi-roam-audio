@@ -1,5 +1,5 @@
 import type { VoiceSystem } from "../system.ts";
-import { currentPolicy, HeadsetDuplex, keepDuplex, requestDuplex } from "./duplex.ts";
+import { currentPolicy, HeadsetDuplex, interruptedDuplex, keepDuplex, requestDuplex } from "./duplex.ts";
 import type { DuplexClient, DuplexCommand, DuplexDriver } from "./duplex-contract.ts";
 import { DuplexTransition } from "./duplex-transition.ts";
 import { available, HeadsetActivation, observeMicrophone } from "./microphone.ts";
@@ -182,6 +182,16 @@ class Duplex implements DuplexDriver {
 		if (!this.#restoreAudio) return;
 		const track = this.#micStream?.getAudioTracks()[0],
 			lease = this.#output.attached();
+		if (
+			!this.#muted &&
+			track?.muted &&
+			track.enabled &&
+			track.readyState === "live" &&
+			interruptedDuplex(this.#restoreAudio)
+		) {
+			const room = this.#client.transport();
+			if (room.owner && room.online && !room.awaiting) return;
+		}
 		if (lease) this.#headset.mute(track, this.#restoreAudio, lease, false);
 		this.#transition.muted(track, lease);
 	};

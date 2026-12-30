@@ -5,6 +5,15 @@ function audioSession(): Session | undefined {
 	return (navigator as Navigator & { audioSession?: Session }).audioSession;
 }
 
+export function interruptedDuplex(release: () => void) {
+	try {
+		const session = audioSession();
+		return session?.state === "interrupted" && session.type === "play-and-record" && owners.get(session) === release;
+	} catch {
+		return false;
+	}
+}
+
 export function currentPolicy() {
 	const session = audioSession(),
 		owner = session && owners.get(session),

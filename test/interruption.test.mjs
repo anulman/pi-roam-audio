@@ -198,3 +198,43 @@ for (const hardware of [false, true])
 			["capture", "input"],
 		);
 	});
+
+for (const mode of ["voice", "playing"])
+	test(`native track mute during explicit interruption preserves ${mode} duplex ownership`, async (t) => {
+		const f = await muted(mode, false, false);
+		t.after(f.close);
+		f.interrupt();
+		f.tap.muted = true;
+		f.tap.dispatchEvent(new Event("mute"));
+		assert.equal(f.session.type, "play-and-record");
+		f.stale({});
+		f.tap.muted = false;
+		f.tap.dispatchEvent(new Event("unmute"));
+		f.stale({});
+		f.release();
+		assert.equal(f.session.type, "play-and-record");
+		assert.equal(f.events.filter((e) => e === "capture").length, 1);
+		assert(!f.events.includes("input"));
+		f.voice.abort();
+		assert.equal(f.session.type, "auto");
+	});
+for (const edge of ["offline", "forbidden", "ended", "not-interrupted", "guest", "awaiting", "disabled", "mute"])
+	test(`unmuted interruption policy releases on ${edge}`, async (t) => {
+		const f = await muted("playing", false, false);
+		t.after(f.close);
+		if (edge !== "not-interrupted") f.interrupt();
+		else f.visibility("visible");
+		if (edge === "offline") f.room.online = false;
+		if (edge === "guest") f.room.owner = false;
+		if (edge === "awaiting") f.room.awaiting = true;
+		if (edge === "disabled") f.tap.enabled = false;
+		f.tap.muted = true;
+		f.tap.dispatchEvent(new Event("mute"));
+		if (edge === "forbidden") f.duplex.dispatch({ type: "disconnect", forbidden: true });
+		if (edge === "ended") {
+			f.tap.stop();
+			f.tap.dispatchEvent(new Event("ended"));
+		}
+		if (edge === "mute") f.duplex.dispatch({ type: "mute", muted: true });
+		assert.equal(f.session.type, "auto");
+	});
