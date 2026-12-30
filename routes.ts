@@ -137,6 +137,9 @@ export function registerRoutes(host: FacetHost<PiRoamPrincipal>, devices?: Devic
 			if (running?.continuity.state === "held") running.interrupt();
 			else if (!running?.hold()) select(undefined);
 		},
+		get live() {
+			return running?.continuity.state === "live";
+		},
 		get held() {
 			return running?.continuity.state === "held";
 		},

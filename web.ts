@@ -22,6 +22,10 @@ export default defineFacet((host, self) => {
 	const devices = new DeviceHub();
 	installDeviceChat(self, devices);
 	const routes = registerRoutes(host, devices);
+	let deviceOwner: { person: string } | undefined;
+	let selection:
+		| { person: string; revision: string; providers: object; clients: object; release: () => void }
+		| undefined;
 	pageHold(self, function Playback() {
 		const page = useHost();
 		const me = useMe();
@@ -34,15 +38,25 @@ export default defineFacet((host, self) => {
 		const input = inputs?.size === 1 ? inputs.entries().next().value : undefined;
 		const connected = useRegistry(PageConnection) === "connected";
 		useLayoutEffect(() => {
-			if (!connected || !person) return;
+			if (deviceOwner && deviceOwner.person !== person) devices.reset();
+			if (!person) return;
+			const owner = { person };
+			deviceOwner = owner;
 			const restore = () => {
 				if (!routes.held) devices.enable();
 			};
-			restore();
-			window.addEventListener("pageshow", restore);
+			if (connected) {
+				restore();
+				window.addEventListener("pageshow", restore);
+			} else devices.suspend();
 			return () => {
 				window.removeEventListener("pageshow", restore);
-				devices.suspend();
+				queueMicrotask(() => {
+					if (deviceOwner === owner) {
+						deviceOwner = undefined;
+						devices.reset();
+					}
+				});
 			};
 		}, [person, connected]);
 		const absent = output ? "" : input && outputs?.size === 0 ? optionalProvider(input[1]) : undefined;
@@ -79,17 +93,33 @@ export default defineFacet((host, self) => {
 		}, [person, revision, providers, clients, connected]);
 
 		useLayoutEffect(() => {
-			if (person) return () => devices.reset();
-		}, [person]);
-		useLayoutEffect(() => {
-			if (!person || !revision) return;
-			const revoke = () => routes.select(undefined);
-			window.addEventListener("pagehide", revoke);
-			return () => {
-				window.removeEventListener("pagehide", revoke);
-				revoke();
+			const old = selection;
+			if (!person || !revision || !providers || !clients) {
+				old?.release();
+				return;
+			}
+			if (
+				old &&
+				(old.person !== person ||
+					old.revision !== revision ||
+					old.providers !== providers ||
+					old.clients !== clients ||
+					routes.held)
+			)
+				old.release();
+
+			const release = () => {
+				if (selection?.release !== release) return;
+				selection = undefined;
+				routes.select(undefined);
 			};
-		}, [person, revision]);
+			selection = { person, revision, providers, clients, release };
+			window.addEventListener("pagehide", release);
+			return () => {
+				window.removeEventListener("pagehide", release);
+				queueMicrotask(release);
+			};
+		}, [person, revision, providers, clients]);
 		useLayoutEffect(() => {
 			const token = epoch.current;
 			if (!person || !revision || !remote || !sources || applied.current === token) return;
@@ -123,8 +153,9 @@ export default defineFacet((host, self) => {
 			if (routes.held) recover();
 			else {
 				const bind = () => routes.select({ provider, client, allowed });
-				if (!reconnecting.current) bind();
-				else
+				if (!reconnecting.current) {
+					if (!routes.live) bind();
+				} else
 					void fresh().then((ok) => {
 						if (ok) bind();
 					});
