@@ -238,3 +238,29 @@ for (const edge of ["offline", "forbidden", "ended", "not-interrupted", "guest",
 		if (edge === "mute") f.duplex.dispatch({ type: "mute", muted: true });
 		assert.equal(f.session.type, "auto");
 	});
+for (const hardware of [true, false])
+	for (const edge of ["native", "denied", "pause", "stop", "offline", "revoked", "clock-denied", "premature"])
+		test(`active session precedes clock, headset=${hardware}, ${edge}`, async (t) => {
+			const f = await muted("playing", hardware);
+			t.after(f.close);
+			f.transition("interrupted", f.session);
+			f.paused();
+			f.transition("suspended");
+			f.transition("active", f.session);
+			assert(f.el.paused);
+			if (edge === "pause" || edge === "stop") f.action(edge);
+			if (edge === "offline") f.duplex.dispatch({ type: "disconnect", forbidden: false });
+			if (edge === "revoked") f.grant.abort();
+			if (edge === "clock-denied") f.transition("suspended");
+			if (edge === "premature") f.native();
+			f.transition("running");
+			assert(f.el.paused);
+			if (edge !== "denied" && f.el.src) f.native();
+			assert.equal(f.el.paused, edge !== "native");
+			assert.equal(f.client.snapshot().phase === "playing", edge === "native");
+			assert.equal(f.log.filter((x) => x === "play").length, 1);
+			f.stale({});
+			assert(f.duplex.muted && !f.duplex.inputRequested);
+			assert.equal(f.processors.length, 2);
+			assert(!f.events.includes("input"));
+		});

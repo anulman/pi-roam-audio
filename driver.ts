@@ -364,7 +364,7 @@ class Transport {
 		};
 		const primer = direct ? undefined : new PreparedAudio(element, bind, cancel);
 		signal.addEventListener("abort", () => primer?.dispose(), { once: true });
-		const state = () => {
+		const state = (event?: Event) => {
 			if (!context || signal.aborted) return;
 			const running = context.state === "running";
 			const hard = interrupted(context);
@@ -379,11 +379,17 @@ class Transport {
 			);
 			if (!this.#live() || context.state === "closed") return cancel();
 			const proof = this.#voice?.mutedSession?.();
-			if (interruptedOwner && (interruptedOwner !== proof || session()?.state === "inactive")) return cancel();
+			if (interruptedOwner && (interruptedOwner !== proof || session()?.state === "inactive")) {
+				diag("audio.handoff.lost");
+				return cancel();
+			}
 			if (this.#continuation && !this.#controls.owns(this.#continuation.track.key)) this.#pause("paused");
 			if (hard) {
 				this.#return = undefined;
-				if (!bound || !proof || this.#pending) return cancel();
+				if (!bound || !proof || this.#pending) {
+					diag("audio.handoff.ineligible");
+					return cancel();
+				}
 				interruptedOwner = proof;
 				const track = this.#track;
 				if (track?.phase === "playing") {
@@ -391,12 +397,19 @@ class Transport {
 						this.#pause("paused");
 						return;
 					}
+					diag("audio.handoff.held");
 					this.#continuation = { track, proof };
 					this.#phase(track, "suspended");
 				} else this.#emit();
 				return;
 			}
+			const returning = interruptedOwner && event?.target === session() && session()?.state === "active";
 			interruptedOwner = undefined;
+			if (!running && returning && this.#continuation && element.paused) {
+				diag("audio.handoff.wait-clock");
+				this.#emit();
+				return;
+			}
 			if (!running) {
 				if (!bound) {
 					if (firstRunning) cancel();
@@ -463,9 +476,9 @@ class Transport {
 				context.addEventListener("statechange", state, { signal });
 				session()?.addEventListener?.(
 					"statechange",
-					() => {
+					(event) => {
 						this.#return = undefined;
-						state();
+						state(event);
 					},
 					{ signal },
 				);
@@ -635,8 +648,12 @@ class Transport {
 			!element.paused &&
 			!element.ended
 		) {
+			diag("audio.handoff.continued");
 			this.#phase(track, "playing");
-		} else element.pause();
+		} else {
+			diag("audio.handoff.rejected");
+			element.pause();
+		}
 	}
 	#listen(track: Track, element: HTMLAudioElement, url: string) {
 		const on = (name: string, handler: () => void) =>
@@ -727,6 +744,7 @@ class Transport {
 			if (element.error) this.#fail(track, "media");
 		});
 		on("pause", () => {
+			if (this.#continuation) diag("audio.handoff.paused");
 			if (element.paused && !element.ended && (track.phase === "playing" || this.#pending)) this.#pause("paused");
 		});
 		on("play", () => {

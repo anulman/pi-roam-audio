@@ -12,6 +12,7 @@ const events = [
 	"pause",
 	"idle",
 	"soft",
+	"active-before-clock",
 ] as const;
 const model = host({
 	async open() {
@@ -56,6 +57,15 @@ const model = host({
 						break;
 					case "idle":
 						f.visibility("hidden");
+						break;
+					case "active-before-clock":
+						f.transition("suspended");
+						f.transition("active", f.session);
+						assert(f.el.paused, "active alone cannot start playback");
+						f.transition("running");
+						if (f.el.src) f.native();
+						assert(f.el.paused !== authorized, "native return follows clock recovery");
+						if (authorized) f.interrupt();
 						break;
 					case "soft":
 						f.transition("active", f.session);
