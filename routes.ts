@@ -86,7 +86,7 @@ export function registerRoutes(host: FacetHost<PiRoamPrincipal>, devices?: Devic
 					: providers.read(p.value)?.size === 0) &&
 				(pair.client ? clients.read(c.value)?.get(pair.client) === to : clients.read(c.value)?.size === 0);
 			if (!current()) return;
-			const session = route(from ?? Object.freeze({}), to ?? Object.freeze({}), current, devices, () => {
+			const session = route(from ?? Object.freeze({}), to, current, devices, () => {
 				if (running === session) select(undefined);
 			});
 			running = session;

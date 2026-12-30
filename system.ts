@@ -3,6 +3,7 @@ import type { DeviceHub } from "./devices.ts";
 import { sessionInterrupted } from "./hold.ts";
 
 export interface VoiceSystem {
+	background?(signal: AbortSignal, current: () => boolean): void;
 	begin(): void;
 	capture(constraints: MediaTrackConstraints): Promise<MediaStream>;
 	context(): AudioContext;
@@ -76,6 +77,9 @@ export function voiceSystem(
 		begin() {
 			check();
 			lease ??= start();
+		},
+		background(interval, valid) {
+			lease?.background?.(interval, () => !signal.aborted && current() && valid());
 		},
 		async capture(constraints) {
 			check();

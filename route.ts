@@ -8,10 +8,11 @@ import { createDuplex, preview } from "./duplex/index.ts";
 import type { PlaybackClient } from "./mixer.web.ts";
 import { createPlaybackParticipants } from "./participants.ts";
 import { AudioMix, voiceSystem } from "./system.ts";
+import { prepareBackground } from "./voice-bed.ts";
 
 export function route(
 	providerKey: object,
-	clientKey: object,
+	clientKey: object | undefined,
 	current: () => boolean,
 	devices?: DeviceHub,
 	revoke?: () => void,
@@ -43,7 +44,15 @@ export function route(
 		previous?.abort();
 	}
 	function bind(key: object, permission: AbortSignal, file?: AudioClient, samples?: PlaybackClient) {
-		if (key !== clientKey || binding || !live() || !(permission instanceof AbortSignal) || permission.aborted) return;
+		if (
+			!clientKey ||
+			key !== clientKey ||
+			binding ||
+			!live() ||
+			!(permission instanceof AbortSignal) ||
+			permission.aborted
+		)
+			return;
 		binding = new AbortController();
 		decoded = file;
 		pcm = samples;
@@ -53,8 +62,9 @@ export function route(
 	const mix = new AudioMix();
 	let active: AbortSignal | undefined;
 	function begin() {
+		if (live() && !clientKey && active) return prepareBackground(active);
 		if (!live() || !binding) return;
-		if (driver) return driver.begin();
+		if (driver) return driver.begin() ?? driver.prepareBackground();
 		if (decoded) return files.begin();
 		const attempt = frames.begin();
 		if (attempt) return { ...attempt, beforeResume: () => true };

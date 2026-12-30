@@ -147,3 +147,11 @@ After the initial fill, look for `audio.segment.need` → `ready` and `audio.app
 `audio.after.*` follows native waiting: need, submitted, full, stayed or advanced. `audio.cover.*` samples native readiness and range coverage after a post-wait append. Coverage does not prove clock progress or sound. `audio.pending.*` samples in-flight operations on clock checks. `audio.more.*` indicates repeated work, not a count. A superseded append is not proof that the new seek was served.
 
 These are bounded observations, not a per-request log. Each new refill code appears at most once per three minutes, except post-wait, coverage, pending and repeat markers, which can recur every 30 seconds on activity. The last 96 events are returned per read, so inspect promptly. A missing marker does not prove no activity. No track identifiers, ranges, positions or content are recorded.
+
+### Protected background Voice experiment
+
+Starting Voice with a foreground gesture can prepare the same player for a silent MP3 when the page goes into the background. The player loops one minute of digital zeroes while the current Voice room owns a live microphone and no song is loaded. No separate Music tap, queue change or network read is needed. If Music is present its saved shared-output Off disables this experiment, even without a library. With no Music client, Audio uses a Voice-only player.
+
+Returning to the page stops the MP3. Starting a song takes the player immediately. A paused song stays paused. Pause, Stop, playback denial and native interruption of the MP3 suppress automatic restart. The browser may still show its own playback indicator or change audio focus, even though the experiment adds no transport controls or metadata. Stop Voice to end the experiment. No sound is played to reclaim a lost audio session.
+
+This is a protected diagnostic build. AirPods mute works. A browser activation cannot turn microphone transmission back on. Release system mute and use the visible Voice control if the existing track is live; an ended track requires a new Voice start. The experiment does not establish physical headset intent or repair a dead microphone.

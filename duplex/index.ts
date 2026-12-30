@@ -102,6 +102,7 @@ class Duplex implements DuplexDriver {
 			this.#playback.existingContext !== context
 		)
 			return void this.#client.trace()("voice.hold.graph");
+		this.#background?.abort();
 		this.#held = true;
 		this.#cancelReturn("hold");
 		this.#playback.quarantine();
@@ -151,9 +152,11 @@ class Duplex implements DuplexDriver {
 			case "return":
 				return this.#activation.rejoin();
 			case "deny":
+				this.#background?.abort();
 				this.#continuity = undefined;
 				return this.#cancelReturn("deny");
 			case "disconnect":
+				this.#background?.abort();
 				this.#continuity = undefined;
 				if (this.#client.transport().owner && this.#deviceMuted && this.#activation.pending) {
 					this.#client.trace()("voice.activate.wait-room");
@@ -188,6 +191,31 @@ class Duplex implements DuplexDriver {
 	readonly #onDevices = (): void => {
 		this.#followOutput();
 	};
+	#background?: AbortController;
+	#backgroundInterval(hidden: boolean) {
+		if (!hidden) {
+			this.#background?.abort();
+			this.#background = undefined;
+			return;
+		}
+		if (this.#background || !this.#output.background) return;
+		this.#background = new AbortController();
+		const track = this.#micStream?.getAudioTracks()[0];
+		const current = () => {
+			const room = this.#client.transport();
+			return (
+				!this.#held &&
+				this.#running &&
+				room.owner &&
+				room.online &&
+				!room.awaiting &&
+				track?.readyState === "live" &&
+				track.enabled &&
+				track === this.#micStream?.getAudioTracks()[0]
+			);
+		};
+		if (current()) this.#output.background(this.#background.signal, current);
+	}
 	#switch?: { start: number; returned: boolean };
 	readonly #onHide = (event: Event): void => {
 		if (event.type === "pagehide") {
@@ -196,6 +224,7 @@ class Duplex implements DuplexDriver {
 			this.#headset.cancel();
 		} else if (document.hidden && (!this.#switch || this.#switch.returned))
 			this.#switch = { start: Date.now(), returned: false };
+		this.#backgroundInterval(event.type !== "pagehide" && document.hidden);
 		this.#transition.hidden(event.type !== "pagehide" && document.hidden);
 		if (event.type === "pagehide" && this.#retained) this.#releaseDuplex("pagehide");
 		if (!this.#joining || event.type === "pagehide") this.#cancelReturn("visibility");
@@ -245,6 +274,7 @@ class Duplex implements DuplexDriver {
 
 	readonly #trackEnded = () => {
 		this.#client.trace()("voice.track.ended");
+		this.#background?.abort();
 		this.#releaseDuplex("ended");
 	};
 
@@ -289,6 +319,7 @@ class Duplex implements DuplexDriver {
 	}
 
 	#unfollowTrack(): void {
+		this.#background?.abort();
 		this.#headset.cancel();
 		this.#transition.hidden(false);
 		const track = this.#micStream?.getAudioTracks()[0];

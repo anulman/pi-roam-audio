@@ -1,3 +1,4 @@
+import { VoiceBackground } from "./background.ts";
 import type { OutputLease } from "./contract.web.ts";
 import { NativeControls } from "./controls.ts";
 import type { DeviceHub } from "./devices.ts";
@@ -11,8 +12,10 @@ import { liveStart, session, startRequests } from "./request.ts";
 
 import type { AudioMix } from "./system.ts";
 import { Top } from "./top.ts";
+import { prepareBackground } from "./voice-bed.ts";
 
 type VoiceLease = {
+	background: VoiceBackground;
 	lease: AbortController;
 	muted?: () => AbortSignal | undefined;
 	mutedSession?: () => object | undefined;
@@ -92,7 +95,12 @@ export function createDriver(
 		snapshot: () => player.snapshot(),
 		dispatch: (command: DriverCommand) => player.dispatch(command),
 	}) as Driver;
-	return { client, begin: () => player.begin(), quarantine: (held: boolean) => player.quarantine(held) };
+	return {
+		client,
+		begin: () => player.begin(),
+		prepareBackground: () => player.prepareBackground(),
+		quarantine: (held: boolean) => player.quarantine(held),
+	};
 }
 
 class Transport {
@@ -102,6 +110,7 @@ class Transport {
 	readonly #mix: AudioMix;
 
 	#voice?: VoiceLease;
+	#solo?: OutputLease;
 	#ready = false;
 	#controls = new NativeControls();
 	#policy: Policy = { type: "configure", shared: false, lock: false, quiet: false, duck: false };
@@ -133,6 +142,7 @@ class Transport {
 	quarantine(held: boolean) {
 		const output = this.#output;
 		if (!output?.shared || !this.#voice?.mutedSession?.() || this.#pending || this.#track?.restoring) return false;
+		if (held) this.#voice.background.stop();
 		this.#held = held;
 		this.#top?.queue?.quarantine(held);
 		if (held) {
@@ -226,6 +236,9 @@ class Transport {
 		pending?.abort();
 	}
 	#stop(next?: Selection) {
+		const shared = this.#output?.shared;
+		const pausedHere = this.#voice?.background.stop();
+		if (pausedHere && next && shared) shared.primerPaused = true;
 		this.#top?.queue?.select(next);
 		const track = this.#track;
 		this.#track = undefined;
@@ -278,6 +291,21 @@ class Transport {
 		}
 		diag("audio.clock.same-empty");
 	}
+	prepareBackground() {
+		if (
+			!this.#live() ||
+			this.#policy.shared ||
+			!this.#policy.idleVoice ||
+			this.#voice ||
+			this.#track ||
+			this.#held ||
+			!this.#top
+		)
+			return;
+		this.#solo?.cancel();
+		this.#solo = prepareBackground(this.#top.signal);
+		return this.#solo;
+	}
 	begin(): OutputLease | undefined {
 		if (
 			!this.#live() ||
@@ -288,7 +316,7 @@ class Transport {
 			!this.#ready
 		)
 			return;
-		const voice: VoiceLease = { lease: new AbortController() };
+		const voice: VoiceLease = { background: new VoiceBackground(), lease: new AbortController() };
 		const retained = this.#output?.shared;
 		const direct = this.#track && !retained ? this.#output : undefined;
 		const element = this.#output?.element ?? this.#top?.createAudio();
@@ -298,6 +326,18 @@ class Transport {
 		}
 		this.#voice = voice;
 		this.#top?.queue?.voice(true);
+		const background = (interval: AbortSignal, current: () => boolean) => {
+			const shared = this.#output?.shared;
+			if (!shared || this.#track || this.#held || !this.#live() || this.#voice !== voice) return;
+			const owner = AbortSignal.any([interval, voice.lease.signal]);
+			const started = voice.background.start(
+				element,
+				shared.context,
+				owner,
+				() => !this.#track && this.#live() && !this.#held && this.#voice === voice && current(),
+			);
+			if (started && !this.#track) shared.primerPaused = false;
+		};
 		const detach = () => {
 			if (this.#voice !== voice) return;
 			this.#output?.shared?.requests.cancel();
@@ -316,6 +356,7 @@ class Transport {
 		};
 		if (retained) {
 			return {
+				background,
 				cancel: detach,
 				attached: () => (this.#voice === voice ? voice.lease.signal : undefined),
 				beforeResume: (explicit) =>
@@ -500,6 +541,7 @@ class Transport {
 			{ signal },
 		);
 		return {
+			background,
 			cancel: detach,
 			attached: () => (context && this.#voice === voice ? voice.lease.signal : undefined),
 			beforeResume: (explicit) =>
@@ -882,6 +924,10 @@ class Transport {
 	};
 	dispatch(command: DriverCommand): boolean {
 		if (!this.#live()) return false;
+		if (this.#solo && (command.type !== "configure" || command.shared || !command.idleVoice)) {
+			this.#solo.cancel();
+			this.#solo = undefined;
+		}
 		if (this.#held && command.type !== "pause" && command.type !== "stop") {
 			if (command.type !== "configure") return false;
 			const old = this.#policy;
@@ -916,6 +962,7 @@ class Transport {
 				this.#top?.queue?.select(command.selection);
 				return true;
 			case "stop":
+				this.#voice?.background.disable();
 				if (this.#lease && !this.#voice) this.#release();
 				else this.#stop();
 
@@ -923,6 +970,7 @@ class Transport {
 				this.#emit();
 				return true;
 			case "pause":
+				this.#voice?.background.disable();
 				return this.#pause("paused");
 			case "next":
 			case "previous":
