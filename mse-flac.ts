@@ -43,7 +43,10 @@ class Pages {
 		return packet.value;
 	}
 	async view(offset: number, minimum: number, signal: AbortSignal) {
-		const start = offset - (offset % page);
+		let start = offset;
+		for (const [base, cached] of this.#cache) {
+			if (offset >= base && offset < base + cached.length) start = base;
+		}
 		const data = (await this.bytes(start, signal)).subarray(offset - start);
 		if (data.length >= minimum || start + page >= this.file.size) return data;
 		const extra = await this.bytes(start + page, signal);
@@ -106,10 +109,10 @@ async function decode(pages: Pages, format: Format, point: Point, signal: AbortS
 }
 async function seek(pages: Pages, format: Format, target: number, low: Point, signal: AbortSignal) {
 	let high = { first: format.frames, offset: pages.file.size };
-	for (let i = 0; i < 10 && high.offset - low.offset > 256 && target - low.first > format.sampleRate; i++) {
+	for (let i = 0; i < 10 && high.offset - low.offset > page && target - low.first > format.sampleRate; i++) {
 		const guess =
 			low.offset + Math.floor(((target - low.first) / (high.first - low.first)) * (high.offset - low.offset));
-		const offset = Math.max(low.offset + 1, guess - Math.min(page / 2, Math.floor((high.offset - low.offset) / 8)));
+		const offset = Math.max(low.offset + 1, guess - Math.min(page / 4, Math.floor((high.offset - low.offset) / 8)));
 		const bytes = await pages.view(offset, page, signal);
 		let found = false,
 			attempts = 0;
