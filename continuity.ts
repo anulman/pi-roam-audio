@@ -1,3 +1,5 @@
+export const gapLifetimeMs = 30000;
+
 export interface Continuity {
 	readonly state: "live" | "held" | "closed";
 	subscribe(listener: () => void): () => void;
@@ -48,8 +50,8 @@ export class Quarantine {
 		if (this.#state !== "live") return false;
 		this.#state = "held";
 		this.#proof = proof;
-		this.#until = Date.now() + 30000;
-		this.#timer = setTimeout(this.#end, 30000);
+		this.#until = Date.now() + gapLifetimeMs;
+		this.#timer = setTimeout(this.#end, gapLifetimeMs);
 		try {
 			if (!proof.check() || !proof.hold() || !proof.check()) return false;
 			this.#notify();

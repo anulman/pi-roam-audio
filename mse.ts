@@ -500,6 +500,7 @@ async function pump(
 		);
 	}
 	audio.addEventListener("play", wake, { signal: life });
+	audio.addEventListener("ratechange", wake, { signal: life });
 	for (const name of ["playing", "waiting", "timeupdate", "seeked"] as const)
 		audio.addEventListener(
 			name,

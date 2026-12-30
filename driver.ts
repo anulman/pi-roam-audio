@@ -1,10 +1,11 @@
 import { VoiceBackground } from "./background.ts";
+import { gapLifetimeMs } from "./continuity.ts";
 import type { OutputLease } from "./contract.web.ts";
 import { NativeControls } from "./controls.ts";
 import type { DeviceHub } from "./devices.ts";
 import { diag, diagnosticsActive, refill, samplePending } from "./diagnostics.ts";
 import type { Driver, DriverCommand, DriverEventName, Item, Selection, Snapshot } from "./driver-contract.ts";
-import { sessionInterrupted } from "./hold.ts";
+import { sessionInterrupted, systemPaused } from "./hold.ts";
 import { UnsupportedStream } from "./mse.ts";
 import { acceptsFlac } from "./mse-flac.ts";
 import { PreparedAudio } from "./prime.ts";
@@ -95,6 +96,7 @@ export function createDriver(
 		signal,
 		supports: (mime: string, source: "blob" | "range") => top?.supports(mime, source) ?? false,
 		snapshot: () => player.snapshot(),
+		continueAfterGap: (id: string) => player.continueAfterGap(id),
 		dispatch: (command: DriverCommand) => player.dispatch(command),
 	}) as Driver;
 	return {
@@ -137,6 +139,81 @@ class Transport {
 		signal.addEventListener("abort", () => top?.dispose(), { once: true });
 		window.addEventListener("pagehide", () => top?.dispose(), { signal, once: true });
 	}
+	#frozen?: { track: Track; valid(): boolean; finish(): void };
+	#freeze(track: Track, output: Output) {
+		const { element, shared } = output;
+		const device = session();
+		const mode = device?.type;
+		const current = track.items.current;
+		const available = () =>
+			this.#controls.owns(track.key) &&
+			!element.paused &&
+			!element.ended &&
+			!element.seeking &&
+			!element.error &&
+			!systemPaused() &&
+			session() === device &&
+			device?.type === mode &&
+			(!device?.state || device.state === "active") &&
+			(!shared || shared.context.state === "running");
+		if (
+			track.phase !== "playing" ||
+			!track.started ||
+			!current.available ||
+			element.playbackRate !== 1 ||
+			!available()
+		)
+			return false;
+		try {
+			element.playbackRate = 0;
+		} catch {
+			return false;
+		}
+		if (element.playbackRate !== 0) return false;
+		const watch = new AbortController();
+		const { signal } = watch;
+		const cancel = () => this.#pause("paused");
+		const timeout = setTimeout(cancel, gapLifetimeMs);
+		const until = Date.now() + gapLifetimeMs;
+		this.#frozen = {
+			track,
+			valid: () =>
+				Date.now() < until &&
+				this.#track === track &&
+				this.#output === output &&
+				track.items.current === current &&
+				!track.stream.signal.aborted &&
+				element.playbackRate === 0 &&
+				available(),
+			finish() {
+				clearTimeout(timeout);
+				watch.abort();
+				element.playbackRate = 1;
+			},
+		};
+		device?.addEventListener?.("statechange", cancel, { signal });
+		shared?.context.addEventListener("statechange", cancel, { signal });
+		for (const event of ["pause", "seeking", "ended"]) element.addEventListener(event, cancel, { signal });
+		element.addEventListener(
+			"ratechange",
+			() => {
+				if (element.playbackRate !== 0) cancel();
+			},
+			{ signal },
+		);
+		this.#emit();
+		return true;
+	}
+	continueAfterGap(id: string) {
+		const frozen = this.#frozen;
+		if (!frozen || this.#held || !this.#live() || frozen.track.items.current.id !== id) return;
+		if (!frozen.valid() || !frozen.track.items.current.available?.()) return void this.#pause("paused");
+		this.#frozen = undefined;
+		frozen.finish();
+		this.#top?.queue?.quarantine(false);
+		this.#top?.queue?.playing(true);
+		this.#emit();
+	}
 	#held = false;
 	quarantine(held: boolean) {
 		const idle = this.#solo?.idle;
@@ -145,14 +222,17 @@ class Transport {
 			return true;
 		}
 		const output = this.#output;
-		if (!output?.shared || !this.#voice?.mutedSession?.() || this.#pending || this.#track?.restoring) return false;
-		if (held) this.#voice.background.stop();
+		if (!output || this.#pending || this.#track?.restoring) return false;
+		if (this.#voice && (!output.shared || !this.#voice.mutedSession?.())) return false;
+		if (!this.#voice && held && !this.#track) return false;
+		if (held) this.#voice?.background.stop();
 		this.#held = held;
-		this.#top?.queue?.quarantine(held);
+		if (held || !this.#frozen) this.#top?.queue?.quarantine(held);
 		if (held) {
 			this.#return = undefined;
+			if (this.#track && !this.#frozen && this.#freeze(this.#track, output)) return true;
 			if (!this.#continuation || !output.element.paused) this.#pause("paused");
-		} else if (!output.element.paused) this.#pause("paused");
+		} else if (!this.#frozen && !output.element.paused) this.#pause("paused");
 		return true;
 	}
 	#route() {
@@ -166,10 +246,10 @@ class Transport {
 		return Object.freeze({
 			id: item?.items.current.id,
 			phase: item?.phase ?? "idle",
-			reason: item?.reason,
+			reason: this.#frozen ? "network" : item?.reason,
 			position: item?.position ?? 0,
 			duration: item?.duration ?? 0,
-			seekable: !!item && item.duration > 0 && !item.stream.signal.aborted,
+			seekable: !this.#frozen && !!item && item.duration > 0 && !item.stream.signal.aborted,
 			prepared: !!this.#voice && this.#live() && context?.state === "running" && !sessionInterrupted(),
 			...(route ? { route } : {}),
 			gain: context?.state === "running" ? this.#output?.shared?.target : undefined,
@@ -238,6 +318,13 @@ class Transport {
 		this.#emit();
 	}
 	#cancel() {
+		if (this.#frozen) {
+			const held = this.#frozen;
+			this.#frozen = undefined;
+			this.#output?.element.pause();
+			held.finish();
+			if (!this.#held) this.#top?.queue?.quarantine(false);
+		}
 		this.#continuation = undefined;
 		this.#return = undefined;
 		const pending = this.#pending;
@@ -959,6 +1046,8 @@ class Transport {
 			this.#solo.cancel();
 			this.#solo = undefined;
 		}
+		if (this.#frozen && command.type !== "configure" && command.type !== "stop" && command.type !== "pause")
+			this.#pause("paused");
 		if (this.#held && command.type !== "pause" && command.type !== "stop") {
 			if (command.type !== "configure") return false;
 			const old = this.#policy;

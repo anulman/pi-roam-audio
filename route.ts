@@ -141,6 +141,18 @@ export function route(
 		const source = monitor,
 			renderer = driver,
 			voice = duplex;
+		previews.abort();
+		previews = new AbortController();
+		if (renderer && !voice && !monitor && (!active || active.aborted)) {
+			return gap.hold({
+				check: () => valid() && renderer === driver && !duplex,
+				hold: () => renderer.quarantine(true),
+				verify: async () => true,
+				release() {
+					if (!renderer.quarantine(false)) throw Error("Player lost");
+				},
+			});
+		}
 		if (!source || !renderer || !voice || !valid() || !active || active.aborted) {
 			diag("audio.hold.unavailable");
 			return false;
@@ -158,8 +170,6 @@ export function route(
 				source.check() &&
 				(!session || session.check()),
 			hold() {
-				previews.abort();
-				previews = new AbortController();
 				session = voice.quarantine(signal, () => revoke?.());
 				if (!session) return false;
 				if (!renderer.quarantine(true)) {
