@@ -1,7 +1,7 @@
 import { contribute, type FacetHost, type PiRoamPrincipal } from "@earendil-works/pi-roam/v1";
 import { Http } from "@earendil-works/pi-roam/v1/server";
+import { script } from "./mse-script.ts";
 import { audio } from "./plugin.ts";
-
 import { serve } from "./stream-worker.ts";
 export function allowNative(host: FacetHost<PiRoamPrincipal>) {
 	const csp = {
@@ -12,6 +12,19 @@ export function allowNative(host: FacetHost<PiRoamPrincipal>) {
 		self.contribute(Http, {
 			csp,
 			routes: {
+				[`GET ${audio.route("stream/mse-v1.js")}`]: {
+					public: true,
+					handler: async () => ({
+						kind: "html",
+						body: script,
+						headers: {
+							"Content-Type": "text/javascript",
+							"Cache-Control": "no-store",
+							"X-Content-Type-Options": "nosniff",
+							"Content-Security-Policy": "default-src 'none'; connect-src 'none'",
+						},
+					}),
+				},
 				[`GET ${audio.route("stream/frame")}`]: {
 					public: true,
 					handler: async () => ({

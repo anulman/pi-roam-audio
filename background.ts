@@ -26,7 +26,16 @@ export class VoiceBackground {
 			context.state === "running" &&
 			session() === route &&
 			(route?.state === undefined || route.state === "active");
-		if (this.#disabled || this.#end || !valid() || element.src || !element.paused || element.muted || element.loop)
+		if (
+			this.#disabled ||
+			this.#end ||
+			!valid() ||
+			element.srcObject ||
+			element.src ||
+			!element.paused ||
+			element.muted ||
+			element.loop
+		)
 			return;
 		const life = new AbortController();
 		const { signal } = life;

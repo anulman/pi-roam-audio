@@ -1,0 +1,293 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { Playlist } from "../mse.ts";
+import { Demand, pump } from "../mse-pump.ts";
+import { page } from "../mse-read.ts";
+import { script } from "../mse-script.ts";
+import { bundle } from "./build-mse.mjs";
+
+test("the packaged worker matches the shipped TypeScript", async () => {
+	assert.equal(await bundle(), script);
+});
+
+const settle = () => new Promise((resolve) => setImmediate(resolve));
+function fixture(t) {
+	class Source extends EventTarget {
+		static isTypeSupported() {
+			return true;
+		}
+	}
+	const workers = [],
+		calls = [],
+		events = [];
+	class MockWorker {
+		stopped = false;
+		messages = [];
+		constructor(url) {
+			assert.equal(url, "/x/anulman.audio/stream/mse-v1.js");
+			workers.push(this);
+		}
+		postMessage(data, transfer = []) {
+			this.messages.push(structuredClone(data, { transfer }));
+		}
+		reply(data) {
+			this.onmessage({ data });
+		}
+		terminate() {
+			this.stopped = true;
+		}
+	}
+	globalThis.window = {};
+	globalThis.MediaSource = Source;
+	globalThis.Worker = MockWorker;
+	t.after(() => {
+		delete globalThis.MediaSource;
+		delete globalThis.Worker;
+		delete globalThis.window;
+	});
+	t.mock.method(URL, "createObjectURL", () => "blob:main");
+	t.mock.method(URL, "revokeObjectURL", () => {});
+	const stop = new AbortController(),
+		queue = new Playlist(),
+		bytes = new Uint8Array(page);
+	bytes[3] = 9;
+	const audio = Object.assign(new EventTarget(), {
+		paused: false,
+		currentTime: 1,
+		readyState: 4,
+		playbackRate: 1,
+		srcObject: null,
+		muted: false,
+	});
+
+	const current = {
+		title: "private",
+		id: "secret",
+		mime: "audio/flac",
+		size: 3 * page,
+		available: () => true,
+		read: async (offset, length, signal, purpose) => {
+			calls.push({ offset, length, signal, purpose });
+			return bytes;
+		},
+	};
+	queue.prepareWorker();
+	queue.select({ current });
+	const open = () =>
+		queue.open(
+			current,
+			stop.signal,
+			audio,
+			() => events.push("failed"),
+			(name) => events.push(name),
+			1,
+		);
+	t.after(() => {
+		stop.abort();
+		queue.prepareWorker(false);
+	});
+	return {
+		queue,
+		audio,
+		calls,
+		events,
+		current,
+		workers,
+		bytes,
+		stop,
+		open,
+		worker: workers[0],
+	};
+}
+const request = (epoch = 0) => ({ type: "read", epoch, id: 12, offset: page, length: page, purpose: "current" });
+for (const reason of ["late handle", "unsupported", "attach rejected", "mismatched"]) {
+	test(`Play can still attach the local source synchronously on ${reason}`, (t) => {
+		const { audio, worker, open, calls } = fixture(t);
+		if (reason !== "late handle")
+			worker.reply(reason === "unsupported" ? { type: "error" } : { type: "ready", handle: {} });
+		if (reason === "attach rejected")
+			Object.defineProperty(audio, "srcObject", {
+				set() {
+					throw Error();
+				},
+			});
+		if (reason === "mismatched") {
+			let source = null;
+			Object.defineProperty(audio, "srcObject", {
+				get: () => source,
+				set: (value) => {
+					source = value && {};
+				},
+			});
+		}
+		assert.equal(open(), "blob:main");
+		assert(!audio.srcObject);
+		assert.equal(calls.length, 0);
+	});
+}
+test("one handle per selection; only file size and private copies cross the boundary", async (t) => {
+	const { audio, worker, open, bytes, stop, calls, events, workers } = fixture(t);
+	const handle = {};
+	worker.reply({ type: "ready", handle });
+	assert.equal(open(), handle);
+	assert.equal(audio.srcObject, handle);
+	await settle();
+	worker.reply(request());
+	await settle();
+	assert.equal(calls.length, 2);
+	assert.equal(workers.length, 1);
+	const keys = worker.messages.map((m) => Object.keys(m).sort().join(","));
+	assert.deepEqual(keys, ["managed,type", "initial,inline,tick,type", "data,size,type", "data,id,type"]);
+	assert.equal(bytes.byteLength, page);
+	assert.equal(worker.messages.at(-1).data[3], 9);
+	stop.abort();
+	assert(worker.stopped);
+	assert.equal(audio.srcObject, null);
+	worker.reply({ type: "land", epoch: 0, at: 8 });
+	worker.reply(request());
+	worker.reply({ type: "error" });
+	assert.equal(audio.currentTime, 1);
+	assert.equal(calls.length, 2);
+	assert.deepEqual(events, []);
+});
+test("a held stream cannot read on route release before Music revalidation and clock thaw", async (t) => {
+	const f = fixture(t);
+	const { queue, audio, worker, calls, current } = f;
+	worker.reply({ type: "ready", handle: {} });
+	f.open();
+	await settle();
+	let available = false;
+	current.available = () => available;
+	queue.quarantine(true);
+	audio.playbackRate = 0;
+	queue.quarantine(false);
+	const ask = () => worker.reply(request(worker.messages.at(-1).tick.epoch));
+	assert(worker.messages.at(-1).tick.held);
+	ask();
+	available = true;
+	ask();
+	await settle();
+	assert.equal(calls.length, 1);
+	assert(!worker.messages.some((m) => m.type === "page"));
+	audio.playbackRate = 1;
+	audio.dispatchEvent(new Event("ratechange"));
+	ask();
+	await settle();
+	assert.equal(calls.length, 2);
+	assert(worker.messages.at(-1).data);
+});
+for (const op of ["pause", "seeking", "hold", "stop"]) {
+	test(`${op} invalidates pending provider transfer and late worker reads`, async (t) => {
+		const { open, audio, worker, queue, current, stop } = fixture(t);
+		worker.reply({ type: "ready", handle: {} });
+		open();
+		await settle();
+		const deferred = Promise.withResolvers();
+		let pending,
+			reads = 0;
+		current.read = (_offset, _n, signal) => {
+			pending = signal;
+			reads++;
+			return deferred.promise;
+		};
+		worker.reply(request());
+		if (op === "hold") queue.quarantine(true);
+		else if (op === "stop") stop.abort();
+		else audio.dispatchEvent(new Event(op));
+		assert(pending.aborted);
+		worker.reply(request());
+		deferred.resolve(new Uint8Array(page));
+		await settle();
+		assert.equal(reads, 1);
+		assert(!worker.messages.some((m) => m.type === "page"));
+	});
+}
+for (const op of ["silence", "land"]) {
+	test(`failed ${op} fails stream rather than hanging`, async (t) => {
+		const { audio, worker, events, open } = fixture(t);
+		worker.reply({ type: "ready", handle: {} });
+		open();
+		await settle();
+		Object.defineProperty(audio, op === "land" ? "currentTime" : "muted", {
+			get: () => false,
+			set() {
+				throw Error();
+			},
+		});
+		worker.reply({ type: op, at: 7, epoch: 0 });
+		assert.deepEqual(events, ["failed"]);
+	});
+}
+test("no warm provider reads with unresolved length", async (t) => {
+	const { queue, current, calls } = fixture(t);
+	queue.select({ current, next: { ...current, size: 0 } });
+	queue.playing(true);
+	await settle();
+	assert.equal(calls.length, 0);
+});
+for (const op of ["pause", "ratechange"])
+	test(`trim excess predicted lead on ${op} without fetching or seeking`, async () => {
+		const queue = new Demand(),
+			life = new AbortController();
+		const audio = Object.assign(new EventTarget(), {
+			currentTime: 1,
+			playbackRate: 1,
+			paused: false,
+			seeking: false,
+			readyState: 4,
+			ended: false,
+		});
+		const removed = [];
+		const buffer = Object.assign(new EventTarget(), {
+			buffered: { length: 1, start: () => 0, end: () => 1.96 },
+			appendBuffer() {
+				queueMicrotask(() => this.dispatchEvent(new Event("updateend")));
+			},
+			remove(at, end) {
+				removed.push([at, end]);
+				queueMicrotask(() => this.dispatchEvent(new Event("updateend")));
+			},
+		});
+		const source = Object.assign(new EventTarget(), { addSourceBuffer: () => buffer });
+		let failed = false,
+			requests = 0;
+		await pump(
+			source,
+			{
+				audio,
+				available: () => audio.playbackRate !== 0,
+				promote: async () => ({
+					config: new Uint8Array(),
+					duration: 12,
+					segment: async () => {
+						requests++;
+						throw Error();
+					},
+					reset() {},
+				}),
+				silence() {},
+				cue() {},
+			},
+			life.signal,
+			() => {
+				failed = true;
+			},
+			() => {},
+			() => 1,
+			queue,
+			0,
+		);
+		await settle();
+		if (op === "ratechange") {
+			queue.held = true;
+			queue.dispatchEvent(new Event("hold"));
+			audio.playbackRate = 0;
+		} else audio.paused = true;
+		audio.dispatchEvent(new Event(op));
+		await settle();
+		assert(!failed);
+		assert.equal(requests, 0);
+		assert.equal(audio.currentTime, 1);
+		assert.deepEqual(removed, [[1.27, Infinity]]);
+		life.abort();
+	});

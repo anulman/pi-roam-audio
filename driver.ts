@@ -12,7 +12,7 @@ import { PreparedAudio } from "./prime.ts";
 import { liveStart, session, startRequests } from "./request.ts";
 
 import type { AudioMix } from "./system.ts";
-import { Top } from "./top.ts";
+import { type MediaInput, Top } from "./top.ts";
 import { prepareBackground } from "./voice-bed.ts";
 
 type VoiceLease = {
@@ -667,7 +667,7 @@ class Transport {
 		audio?.pause();
 		if (!track.restoring && audio && audio.readyState > 0 && Number.isFinite(audio.currentTime))
 			track.position = audio.currentTime;
-		if (cancelLoad && audio?.src) {
+		if (cancelLoad && audio && (audio.srcObject || audio.src)) {
 			track.stream.abort();
 			audio.removeAttribute("src");
 			audio.load();
@@ -734,11 +734,12 @@ class Transport {
 				},
 				{ once: true, signal },
 			);
-			let restore = !element.src && this.#top?.queue && !track.items.current.blob ? track.position : 0;
+			const attached = element.srcObject || element.src;
+			let restore = !attached && this.#top?.queue && !track.items.current.blob ? track.position : 0;
 			track.restoring = restore > 0;
 			const opening = new AbortController();
 			const abort = () => opening.abort();
-			const start = (url?: string) => {
+			const start = (url?: MediaInput) => {
 				signal.removeEventListener("abort", abort);
 				if (
 					this.#pending !== pending ||
@@ -756,7 +757,7 @@ class Transport {
 				}
 				if (url) {
 					this.#listen(track, element, url);
-					element.src = url;
+					if (typeof url === "string") element.src = url;
 					if (track.position > 0 && !restore) element.currentTime = track.position;
 				}
 				diag("audio.start.invoke");
@@ -793,13 +794,13 @@ class Transport {
 					restore,
 				);
 			};
-			const open = element.src
+			const open = attached
 				? undefined
 				: item.resolve
 					? item.resolve(lifetime, this.#route(), acceptsFlac).then(load)
 					: load();
-			if (!element.src && !open) throw Error();
-			const promise = !open || typeof open === "string" ? start(open) : open.then(start);
+			if (!attached && !open) throw Error();
+			const promise = open instanceof Promise ? open.then(start) : start(open);
 			if (open) diag("audio.stream.open");
 			this.#phase(track, "loading", open && !track.items.current.blob ? "opening" : undefined);
 			void promise.then(
@@ -827,7 +828,7 @@ class Transport {
 							track,
 							error instanceof UnsupportedStream
 								? "unsupported"
-								: item.resolve && !element.src
+								: item.resolve && !(element.srcObject || element.src)
 									? "stream"
 									: "denied",
 						);
@@ -864,12 +865,17 @@ class Transport {
 			element.pause();
 		}
 	}
-	#listen(track: Track, element: HTMLAudioElement, url: string) {
+	#listen(track: Track, element: HTMLAudioElement, url: MediaInput) {
 		const on = (name: string, handler: () => void) =>
 			element.addEventListener(
 				name,
 				() => {
-					if (this.#track === track && !track.stream.signal.aborted && element.src === url && this.#live())
+					if (
+						this.#track === track &&
+						!track.stream.signal.aborted &&
+						(element.srcObject || element.src) === url &&
+						this.#live()
+					)
 						handler();
 				},
 				{ signal: track.stream.signal },
@@ -916,7 +922,7 @@ class Transport {
 					this.#track === track &&
 					this.#live() &&
 					track.phase === "playing" &&
-					element.src === url &&
+					(element.srcObject || element.src) === url &&
 					Math.floor(element.currentTime) !== Math.floor(track.position)
 				)
 					progress();
@@ -1072,6 +1078,7 @@ class Transport {
 				if (!!command.ranges !== !!old.ranges) {
 					this.#release();
 				} else if (old.shared && !command.shared && this.#lease) this.#release();
+				if (!!command.ranges !== !!old.ranges) this.#top?.queue?.prepareWorker?.(!!command.ranges);
 				if (command.quiet !== old.quiet || command.duck !== old.duck) this.#level();
 				if (command.lock !== old.lock || command.quiet !== old.quiet || command.duck !== old.duck) this.#emit();
 				return true;

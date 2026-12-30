@@ -1,5 +1,6 @@
 import type { MediaFile } from "./driver-contract.ts";
 import { Playlist, type StreamStage } from "./mse.ts";
+export type MediaInput = string | MediaSourceHandle;
 export class Top {
 	readonly #alive = new AbortController();
 	readonly signal = this.#alive.signal;
@@ -34,7 +35,7 @@ export class Top {
 		failed: () => void,
 		stage: (name: StreamStage) => void = () => {},
 		initial = 0,
-	): string | Promise<string> {
+	): MediaInput | Promise<string> {
 		this.signal.throwIfAborted();
 		signal.throwIfAborted();
 		if (audio.ownerDocument !== document) throw Error("Wrong playback document");
@@ -59,6 +60,7 @@ export class Top {
 		return this.queue.open(file, AbortSignal.any([signal, this.signal]), audio, failed, stage, initial);
 	}
 	dispose() {
+		this.queue.prepareWorker(false);
 		this.queue.select();
 		this.#alive.abort();
 	}

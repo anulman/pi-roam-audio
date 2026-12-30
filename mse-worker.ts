@@ -1,0 +1,187 @@
+import { openFlac } from "./mse-flac.ts";
+import type { Input, Output, Tick } from "./mse-link.ts";
+import { codec, Demand, pump } from "./mse-pump.ts";
+import type { Chunk } from "./mse-read.ts";
+
+const port = globalThis as unknown as Pick<Worker, "onmessage" | "postMessage">;
+const send = (message: Output) => port.postMessage(message, message.type === "ready" ? [message.handle] : []);
+const playlist = new Demand();
+const life = new AbortController();
+let source: MediaSource;
+const opened = Promise.withResolvers<void>();
+const head = Promise.withResolvers<Extract<Input, { type: "head" }>>();
+const silence = Promise.withResolvers<void>();
+let pending: { id: number; finish: (data?: Chunk) => void } | undefined,
+	id = 0;
+function fail() {
+	if (!life.signal.aborted) {
+		life.abort();
+		send({ type: "error" });
+	}
+}
+function prepare(managed: boolean) {
+	const scope = globalThis as typeof globalThis & { ManagedMediaSource?: typeof MediaSource };
+	const type = managed ? scope.ManagedMediaSource : scope.MediaSource;
+	if (!type?.isTypeSupported(codec)) return fail();
+	source = new type();
+	const { handle } = source as MediaSource & { handle: MediaSourceHandle };
+	if (!handle) return fail();
+	source.addEventListener("sourceopen", () => opened.resolve(), { once: true });
+	source.addEventListener("sourceclose", fail, { once: true });
+	send({ type: "ready", handle });
+}
+class Clock extends EventTarget {
+	at = 0;
+	paused = true;
+	ended = false;
+	seeking = false;
+	readyState = 0;
+	playbackRate = 1;
+	epoch = 0;
+	#end = 0;
+	#running = false;
+	#stamp = 0;
+	#timer?: ReturnType<typeof setTimeout>;
+	get currentTime() {
+		if (!this.#running) return this.at;
+		const dt = Math.min(0.65, (performance.now() - this.#stamp) / 1000);
+		return Math.max(this.at, Math.min(this.#end, this.at + dt));
+	}
+	set currentTime(at: number) {
+		this.#running = false;
+		this.at = at;
+		send({ type: "land", at, epoch: this.epoch });
+	}
+	cue(end?: number) {
+		clearTimeout(this.#timer);
+		if (this.#end !== end) send({ type: "cue", end, epoch: this.epoch });
+		this.#end = end ?? 0;
+		if (!this.#running || !end || end - this.at - playlist.policy.refill > 0.65) return;
+		const ms = (end - this.currentTime - playlist.policy.refill) * 1000;
+		this.#timer = setTimeout(
+			() => {
+				if (this.#running) this.dispatchEvent(new Event("cue"));
+			},
+			Math.max(8, ms),
+		);
+	}
+	update(t: Tick) {
+		const advanced = t.at > this.at;
+		if (t.epoch !== this.epoch) {
+			this.#end = 0;
+			this.epoch = t.epoch;
+		}
+		this.paused = t.paused;
+		this.at = t.at;
+		this.ended = t.ended;
+		this.seeking = t.seeking;
+		this.readyState = t.ready;
+		this.playbackRate = t.rate;
+		if (
+			t.paused ||
+			t.ended ||
+			t.seeking ||
+			t.rate !== 1 ||
+			t.held ||
+			t.type === "waiting" ||
+			t.type === "pause" ||
+			t.type === "seeking"
+		) {
+			this.#running = false;
+			clearTimeout(this.#timer);
+		} else if (advanced || t.type === "playing" || t.type === "cue") this.#running = true;
+		this.#stamp = performance.now();
+		const suspended = t.held && !playlist.held;
+		playlist.held = t.held;
+		if (suspended) playlist.dispatchEvent(new Event("hold"));
+		playlist.level(t.gain);
+		playlist.voice(t.speech);
+		if (t.type === "hold" || t.type === "level" || t.type === "voice") return;
+		if (t.type === "seek" || t.type === "resume") playlist.dispatchEvent(new Event(t.type));
+		else this.dispatchEvent(new Event(t.type));
+	}
+}
+const clock = new Clock();
+async function start({ initial, inline, tick }: Extract<Input, { type: "start" }>) {
+	clock.update(tick);
+	await opened.promise;
+	const level = inline ? () => playlist.gain : undefined;
+	await pump(
+		source,
+		{
+			audio: clock,
+			available: () => clock.playbackRate !== 0,
+			async promote() {
+				const { data, size } = await head.promise;
+				return openFlac(
+					{
+						size,
+						mime: "audio/flac",
+						read(offset, length, signal, purpose = "current") {
+							return new Promise<Chunk>((resolve, reject) => {
+								signal.throwIfAborted();
+								const request = ++id;
+								const abort = () => {
+									if (pending?.id === request) {
+										pending = undefined;
+										send({ type: "cancel" });
+										reject(signal.reason);
+									}
+								};
+								pending = {
+									id: request,
+									finish(data) {
+										signal.removeEventListener("abort", abort);
+										if (data) resolve(data);
+										else reject(Error("Page unavailable"));
+									},
+								};
+								signal.addEventListener("abort", abort, { once: true });
+								send({ type: "read", id: request, epoch: clock.epoch, offset, length, purpose });
+							});
+						},
+					},
+					data,
+					life.signal,
+					level,
+				);
+			},
+			silence() {
+				send({ type: "silence" });
+				return silence.promise;
+			},
+			cue: (end) => clock.cue(end),
+		},
+		life.signal,
+		fail,
+		(stage) => send({ type: "stage", stage }),
+		level,
+		playlist,
+		initial,
+	);
+}
+port.onmessage = ({ data }: MessageEvent<Input>) => {
+	switch (data.type) {
+		case "prepare":
+			prepare(data.managed);
+			break;
+		case "start":
+			void start(data).catch(fail);
+			break;
+		case "head":
+			head.resolve(data);
+			break;
+		case "silenced":
+			silence.resolve();
+			break;
+		case "tick":
+			clock.update(data.tick);
+			break;
+		case "page":
+			if (pending?.id === data.id) {
+				pending.finish(data.data);
+				pending = undefined;
+			}
+			break;
+	}
+};
