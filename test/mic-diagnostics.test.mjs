@@ -32,18 +32,14 @@ for (const cause of ["ended", "session"])
 		assert(!f.events.includes("input"));
 	});
 
-test("visible headset activation requires confirmation and only the first callback is traced", async (t) => {
-	const f = await muted("voice", false, false);
-	f.visibility("visible");
-	f.action("togglemicrophone", { isActivating: false });
+test("raw headset activation precedes admission and only the first callback is traced", async (t) => {
+	const f = await muted("voice", true);
 	t.after(f.close);
 	f.tap.muted = true;
 	f.action("togglemicrophone", { isActivating: true });
-	assert.deepEqual(f.codes.slice(-3), ["voice.toggle.activate", "voice.activate", "voice.activate.ineligible"]);
+	assert.deepEqual(f.codes.slice(-3), ["voice.toggle.activate", "voice.activate", "voice.activate.wait-track"]);
 	f.tap.muted = false;
 	f.tap.dispatchEvent(new Event("unmute"));
-	assert(!f.duplex.inputRequested);
-	f.duplex.dispatch({ type: "mute", muted: false });
 	const callback = f.processors.at(-1).onaudioprocess;
 	const inputBuffer = { getChannelData: () => new Float32Array(4), sampleRate: 48000 };
 	for (let i = 0; i < 64; i++) callback({ inputBuffer });

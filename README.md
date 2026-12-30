@@ -54,7 +54,6 @@ The types are in `driver-contract.ts`. Bind once with `port.driver(marker, permi
 
 ### Background interruption while muted
 
-This diagnostic build accepts headset mute but never starts sending microphone audio on a browser activation callback. To resume, release any system mute and tap the microphone beside the orb in Voice. If capture ended, restart Voice.
 
 Start Voice, mute it, switch apps and play a video with sound. Dismiss the video without returning to Roam. When the OS returns audio to the same authorized session, Voice should still be ready and muted. Music that was paused stays paused. Music that was playing can continue at its existing position if the browser resumes the same native player. This also applies without a song. Recovery never opens another microphone, reconnects its input processor or unmutes it.
 
@@ -148,10 +147,10 @@ After the initial fill, look for `audio.segment.need` → `ready` and `audio.app
 
 These are bounded observations, not a per-request log. Each new refill code appears at most once per three minutes, except post-wait, coverage, pending and repeat markers, which can recur every 30 seconds on activity. The last 96 events are returned per read, so inspect promptly. A missing marker does not prove no activity. No track identifiers, ranges, positions or content are recorded.
 
-### Protected background Voice experiment
+### Background Voice experiment
 
 Starting Voice with a foreground gesture can prepare the same player for a silent MP3 when the page goes into the background. The player loops one minute of digital zeroes while the current Voice room owns a live microphone and no song is loaded. No separate Music tap, queue change or network read is needed. If Music is present its saved shared-output Off disables this experiment, even without a library. With no Music client, Audio uses a Voice-only player.
 
 Returning to the page stops the MP3. Starting a song takes the player immediately. A paused song stays paused. Pause, Stop, playback denial and native interruption of the MP3 suppress automatic restart. The browser may still show its own playback indicator or change audio focus, even though the experiment adds no transport controls or metadata. Stop Voice to end the experiment. No sound is played to reclaim a lost audio session.
 
-This is a protected diagnostic build. AirPods mute works. A browser activation cannot turn microphone transmission back on. Release system mute and use the visible Voice control if the existing track is live; an ended track requires a new Voice start. The experiment does not establish physical headset intent or repair a dead microphone.
+Synthetic comparison only. A system mute reset can present the same microphone activation action as a headset press and resume transmission without a physical press. Do not use this experiment with a real microphone.

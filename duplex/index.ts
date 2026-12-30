@@ -493,7 +493,7 @@ class Duplex implements DuplexDriver {
 		if (muted) {
 			this.#activation.cancel();
 			this.#continuity = undefined;
-			this.#deviceMuted = false;
+			this.#deviceMuted = headset;
 			this.#disconnectInput();
 			this.#endRetention();
 			const track = this.#micStream?.getAudioTracks()[0];
