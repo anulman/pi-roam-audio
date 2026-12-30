@@ -132,6 +132,6 @@ While hidden, existing output can finish, but generic creation and scheduling ar
 
 For chat-controlled diagnostics, install [Pi Roam PlugDebug](https://github.com/anulman/pi-roam-plugdebug) using this exact source:
 
-`https://github.com/anulman/pi-roam-plugdebug@b6ce277b770adfbf21c705dc68ec50b8c879f88b`
+`https://github.com/anulman/pi-roam-plugdebug@ef1cee38cb45255a540385bd48e044ce48c909a3`
 
 Collection is off by default. Ask the assistant to turn on debug mode, reproduce the issue, then ask it to read the events. The local buffer rolls over after three minutes. Events read into chat may remain in the conversation after collection stops.
