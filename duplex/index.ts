@@ -239,6 +239,10 @@ class Duplex implements DuplexDriver {
 		this.#transition.muted(track, lease);
 	};
 
+	readonly #trackUnmuted = () => {
+		this.#client.trace()("voice.track.unmute");
+	};
+
 	readonly #trackEnded = () => {
 		this.#client.trace()("voice.track.ended");
 		this.#releaseDuplex("ended");
@@ -281,6 +285,7 @@ class Duplex implements DuplexDriver {
 		if (!track || track.readyState !== "live" || track.muted || !track.enabled) this.#releaseDuplex("follow");
 		track?.addEventListener("ended", this.#trackEnded);
 		track?.addEventListener("mute", this.#trackMuted);
+		track?.addEventListener("unmute", this.#trackUnmuted);
 	}
 
 	#unfollowTrack(): void {
@@ -289,6 +294,7 @@ class Duplex implements DuplexDriver {
 		const track = this.#micStream?.getAudioTracks()[0];
 		track?.removeEventListener("ended", this.#trackEnded);
 		track?.removeEventListener("mute", this.#trackMuted);
+		track?.removeEventListener("unmute", this.#trackUnmuted);
 	}
 
 	#cancelReturn(
@@ -456,7 +462,7 @@ class Duplex implements DuplexDriver {
 		if (muted) {
 			this.#activation.cancel();
 			this.#continuity = undefined;
-			this.#deviceMuted = headset;
+			this.#deviceMuted = false;
 			this.#disconnectInput();
 			this.#endRetention();
 			const track = this.#micStream?.getAudioTracks()[0];
@@ -470,6 +476,7 @@ class Duplex implements DuplexDriver {
 					this.#restorePolicy();
 				} else this.#releaseDuplex("muted");
 			}
+			if (headset) this.#client.trace()(this.#retained ? "voice.headset.retained" : "voice.headset.detached");
 			if (track && lease && !lease.aborted && this.#ready()) {
 				const same = currentPolicy();
 				this.#continuity = () => {

@@ -178,7 +178,7 @@ for (const loss of ["disconnect", "ended", "replacement", "denied"])
 		assert(f.duplex.muted);
 	});
 for (const hardware of [false, true])
-	test(`only explicit ${hardware ? "headset" : "composer"} activation reopens the input processor after focus returns`, async (t) => {
+	test(`only composer activation reopens input after a hidden ${hardware ? "headset" : "composer"} mute`, async (t) => {
 		const f = await muted("voice", hardware);
 		t.after(f.close);
 		f.interrupt();
@@ -187,7 +187,9 @@ for (const hardware of [false, true])
 		f.stale(sample);
 		assert(f.duplex.muted);
 		if (hardware) f.action("togglemicrophone", { isActivating: true });
-		else f.duplex.dispatch({ type: "mute", muted: false });
+		assert(!f.duplex.inputRequested);
+		f.visibility("visible");
+		f.duplex.dispatch({ type: "mute", muted: false });
 		assert.equal(f.processors.length, 3);
 		f.stale(sample);
 		assert(f.duplex.muted);

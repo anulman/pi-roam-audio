@@ -54,6 +54,8 @@ The types are in `driver-contract.ts`. Bind once with `port.driver(marker, permi
 
 ### Background interruption while muted
 
+This diagnostic build accepts headset mute but never starts sending microphone audio on a browser activation callback. To resume, release any system mute and tap the microphone beside the orb in Voice. If capture ended, restart Voice.
+
 Start Voice, mute it, switch apps and play a video with sound. Dismiss the video without returning to Roam. When the OS returns audio to the same authorized session, Voice should still be ready and muted. Music that was paused stays paused. Music that was playing can continue at its existing position if the browser resumes the same native player. This also applies without a song. Recovery never opens another microphone, reconnects its input processor or unmutes it.
 
 Audio retains the route during an explicit interruption only for the same live, muted Voice owner. A new command, another player taking control, a disconnected room or revoked access invalidates the music continuation. The audio session can become active before a suspended clock runs again. If the native player is already paused at that edge, Audio waits for the clock without discarding eligibility. A returning foreground tab, an active audio session or a running clock alone cannot authorize a new Play. If the browser pauses the player without reporting an interruption first, or does not resume it, Audio respects the pause.

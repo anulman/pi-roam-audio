@@ -388,6 +388,24 @@ class Transport {
 		signal.addEventListener("abort", () => primer?.dispose(), { once: true });
 		const state = (event?: Event) => {
 			if (!context || signal.aborted) return;
+			if (event && diagnosticsActive()) {
+				if (event.target === context) diag("audio.context.change");
+				else {
+					const current = session();
+					const state = current?.state;
+					const type = current?.type;
+					if (state === "active" || state === "inactive" || state === "interrupted")
+						diag(`audio.session.${state}`);
+					else diag("audio.session.unknown");
+					diag(
+						type === "play-and-record"
+							? "audio.session.duplex"
+							: type === "playback"
+								? "audio.session.playback"
+								: "audio.session.other",
+					);
+				}
+			}
 			const running = context.state === "running";
 			const hard = interrupted(context);
 			diag(
