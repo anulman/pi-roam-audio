@@ -50,6 +50,23 @@ const visible = () => document.visibilityState === "visible";
 const interrupted = (ctx?: AudioContext) => sessionInterrupted() || String(ctx?.state) === "interrupted";
 const activeGesture = () => visible() && navigator.userActivation?.isActive !== false;
 
+function reportCanceledStart(element: HTMLAudioElement) {
+	diag("audio.request-start.canceled");
+	if (element.paused) diag("audio.start.native-paused");
+	if (element.seeking) diag("audio.start.seeking");
+	if (element.played?.length) diag("audio.start.played-range");
+	if (element.readyState < 2) diag("audio.start.no-data");
+	else if (element.readyState === 2) diag("audio.start.current-only");
+	else diag("audio.start.future-data");
+	const ranges = element.buffered;
+	const time = element.currentTime;
+	for (let i = 0; i < ranges?.length; i++) {
+		if (ranges.start(i) > time) return diag("audio.start.gap");
+		if (ranges.end(i) > time) return diag("audio.start.covered");
+	}
+	diag("audio.start.empty");
+}
+
 export function createDriver(
 	signal: AbortSignal,
 	current: () => boolean,
@@ -259,6 +276,7 @@ class Transport {
 		this.#top?.queue?.voice(true);
 		const detach = () => {
 			if (this.#voice !== voice) return;
+			this.#output?.shared?.requests.cancel();
 			if (this.#continuation) this.#pause("paused");
 			this.#voice = undefined;
 			voice.lease.abort();
@@ -503,17 +521,21 @@ class Transport {
 							element.ownerDocument.defaultView ?? undefined,
 						)
 					: undefined;
-			if (guard && (!token || !shared?.requests.prepared(signal, token))) {
+			if (guard && !token) {
 				diag("audio.request-start.denied");
 				this.#fail(track, "hidden-denied");
 				return false;
 			}
-			if (token) diag("audio.use-prepared");
 			if (shared) shared.primerPaused = false;
 			token?.signal.addEventListener(
 				"abort",
 				() => {
-					if (this.#pending === pending) this.#pause("paused");
+					if (this.#pending !== pending) return;
+					try {
+						if (diagnosticsActive()) reportCanceledStart(element);
+					} finally {
+						this.#pause("paused");
+					}
 				},
 				{ once: true, signal },
 			);
@@ -531,11 +553,16 @@ class Transport {
 					(foreground && !visible())
 				)
 					throw Error();
+				if (token) {
+					if (!shared?.requests.prepared(signal, token)) throw Error();
+					diag("audio.use-prepared");
+				}
 				if (url) {
 					this.#listen(track, element, url);
 					element.src = url;
 					if (track.position > 0) element.currentTime = track.position;
 				}
+				diag("audio.start.invoke");
 				return element.play();
 			};
 			signal.addEventListener("abort", abort, { once: true });
@@ -560,6 +587,7 @@ class Transport {
 			void promise.then(
 				() => {
 					if (this.#pending !== pending) return;
+					diag("audio.start.resolved");
 					if (
 						!this.#live() ||
 						interrupted(shared?.context) ||
@@ -622,11 +650,27 @@ class Transport {
 		on("durationchange", progress);
 		let advanced = false;
 		let waited = false;
+		let loadingWait = false;
 		const reset = () => {
 			advanced = false;
 			waited = false;
+			loadingWait = false;
 		};
+		on("stalled", () => {
+			if (this.#pending) diag("audio.start.stalled");
+		});
+		on("canplay", () => {
+			if (this.#pending) diag("audio.start.canplay");
+		});
+		on("playing", () => {
+			if (this.#pending) diag("audio.start.playing");
+		});
 		on("waiting", () => {
+			if (this.#pending && !loadingWait) {
+				loadingWait = true;
+				diag("audio.start.waiting");
+				return;
+			}
 			if (track.phase !== "playing" || element.seeking || waited) return;
 			waited = true;
 			diag("audio.clock.waiting");

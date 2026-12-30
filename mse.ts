@@ -74,6 +74,8 @@ class Slot {
 	}
 }
 
+const directAhead = 0.34;
+
 export class Playlist extends EventTarget {
 	readonly inline = typeof window !== "undefined" && !!managed();
 
@@ -90,7 +92,7 @@ export class Playlist extends EventTarget {
 		this.dispatchEvent(new Event("voice"));
 	}
 	policy(at: number) {
-		if (!this.#speech) return { ahead: 0.34, refill: 0.27 };
+		if (!this.#speech) return { ahead: directAhead, refill: 0.27 };
 		return at < 0.1 ? { ahead: 0.142, refill: 0.132 } : { ahead: 0.124, refill: 0.11 };
 	}
 	#current?: MediaFile;
@@ -215,6 +217,7 @@ async function pump(
 	let priming = false;
 	let cue: VTTCue | undefined;
 	let filled = false;
+	let preroll = false;
 	let entered = false;
 	let published = -1;
 	let consumed = 0;
@@ -257,7 +260,7 @@ async function pump(
 	const run = async (signal: AbortSignal) => {
 		while (!signal.aborted) {
 			if (seeking || discard) {
-				filled = entered = false;
+				filled = entered = preroll = false;
 				published = -1;
 				consumed = 0;
 				if (cueTrack && cue?.track === cueTrack) cueTrack.removeCue(cue);
@@ -278,7 +281,13 @@ async function pump(
 				return;
 			}
 			const policy = playlist.policy(now);
-			if (end - now >= (level ? policy.ahead : audio.paused ? 0.6 : 4)) {
+			const needPreroll = level && !audio.paused && audio.readyState < 3;
+			if (needPreroll && !preroll && end - now >= policy.ahead && end - now < directAhead) {
+				preroll = true;
+				diag("audio.stream.preroll");
+			}
+			const ahead = level ? policy.ahead : audio.paused ? 0.6 : 4;
+			if (end - now >= (needPreroll ? directAhead : ahead)) {
 				priming = false;
 				if (!filled) {
 					filled = true;

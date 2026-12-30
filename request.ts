@@ -1,4 +1,5 @@
 import type { StartRequest } from "./contract.web.ts";
+import { diag } from "./diagnostics.ts";
 
 const lifetimeMs = 10000;
 export function liveStart() {
@@ -93,7 +94,11 @@ export function startRequests(
 			signal.addEventListener("abort", abort, options);
 			route?.addEventListener?.("statechange", abort, options);
 			proof?.addEventListener("abort", abort, options);
-			timer = setTimeout(abort, lifetimeMs);
+			timer = setTimeout(() => {
+				if (current?.token !== token) return;
+				diag("audio.request-start.timeout");
+				abort();
+			}, lifetimeMs);
 			return token;
 		} catch {
 			abort();
