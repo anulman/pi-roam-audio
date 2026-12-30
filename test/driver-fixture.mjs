@@ -60,8 +60,7 @@ export function setup() {
 		},
 	});
 	const done = new AbortController();
-	const frame = Object.assign(new EventTarget(), {
-		ready: Promise.resolve(true),
+	const frame = {
 		signal: done.signal,
 		createAudio: () => el,
 		open(file, signal) {
@@ -72,7 +71,7 @@ export function setup() {
 		dispose() {
 			done.abort();
 		},
-	});
+	};
 	const ctx = Object.assign(new EventTarget(), {
 		state: "running",
 		currentTime: 0,

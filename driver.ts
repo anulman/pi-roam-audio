@@ -76,10 +76,10 @@ export function createDriver(
 	current: () => boolean,
 	mix: AudioMix,
 	devices?: DeviceHub,
-	frame = Top.create(),
+	top = Top.create(),
 	continuity?: Driver["continuity"],
 ) {
-	const player = new Transport(signal, current, mix, frame, devices);
+	const player = new Transport(signal, current, mix, top, devices);
 	const client = Object.assign(player.events, {
 		...(devices
 			? {
@@ -111,7 +111,6 @@ class Transport {
 
 	#voice?: VoiceLease;
 	#solo?: OutputLease;
-	#ready = false;
 	#controls = new NativeControls();
 	#policy: Policy = { type: "configure", shared: false, lock: false, quiet: false, duck: false };
 	#output?: Output;
@@ -125,8 +124,6 @@ class Transport {
 		this.#devices = devices;
 		this.#mix = mix;
 		this.#top = top;
-
-		this.#ready = !!top;
 		this.#live = () => !signal.aborted && !!top && !top.signal.aborted && current();
 		top?.signal.addEventListener(
 			"abort",
@@ -161,8 +158,7 @@ class Transport {
 			position: item?.position ?? 0,
 			duration: item?.duration ?? 0,
 			seekable: !!item && item.duration > 0 && !item.stream.signal.aborted,
-			prepared:
-				!!this.#voice && this.#ready && this.#live() && context?.state === "running" && !sessionInterrupted(),
+			prepared: !!this.#voice && this.#live() && context?.state === "running" && !sessionInterrupted(),
 			gain: context?.state === "running" ? this.#output?.shared?.target : undefined,
 		});
 	}
@@ -307,15 +303,7 @@ class Transport {
 		return this.#solo;
 	}
 	begin(): OutputLease | undefined {
-		if (
-			!this.#live() ||
-			!activeGesture() ||
-			!this.#policy.shared ||
-			this.#voice ||
-			sessionInterrupted() ||
-			!this.#ready
-		)
-			return;
+		if (!this.#live() || !activeGesture() || !this.#policy.shared || this.#voice || sessionInterrupted()) return;
 		const voice: VoiceLease = { background: new VoiceBackground(), lease: new AbortController() };
 		const retained = this.#output?.shared;
 		const direct = this.#track && !retained ? this.#output : undefined;
@@ -868,7 +856,7 @@ class Transport {
 		return this.#select(items, 0, track.phase === "playing" || track.phase === "loading", false);
 	}
 	prepare() {
-		if (!this.#live() || !this.#ready || this.#output || this.#lease || !activeGesture()) return;
+		if (!this.#live() || this.#output || this.#lease || !activeGesture()) return;
 		const element = this.#top?.createAudio();
 		if (element) this.#output = { element };
 	}
@@ -877,7 +865,6 @@ class Transport {
 			this.#held ||
 			!valid(items.current) ||
 			items.current.available?.() === false ||
-			!this.#ready ||
 			!this.#top ||
 			!Number.isFinite(position) ||
 			position < 0

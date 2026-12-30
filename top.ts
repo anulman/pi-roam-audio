@@ -1,17 +1,11 @@
 import type { MediaFile } from "./driver-contract.ts";
 import { Playlist, type StreamStage } from "./mse.ts";
-export class Top extends EventTarget {
+export class Top {
 	readonly #alive = new AbortController();
 	readonly signal = this.#alive.signal;
-	readonly loaded = Promise.resolve(true);
-	readonly ready = this.loaded;
-	readonly streaming = true;
 	readonly queue = new Playlist();
 	static create() {
 		if (typeof document !== "undefined" && document.body && window.top === window) return new Top();
-	}
-	supports(file: MediaFile) {
-		return !this.signal.aborted && (!!file.blob || file.mime === "audio/flac");
 	}
 	createAudio() {
 		if (!this.signal.aborted) return document.createElement("audio");
