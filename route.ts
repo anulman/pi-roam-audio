@@ -2,6 +2,7 @@ import { type Monitor, Quarantine } from "./continuity.ts";
 import type { AudioClient, ClientPort, Participant, ProviderPort } from "./contract.web.ts";
 import { createCoordinator } from "./coordinator.ts";
 import type { DeviceHub } from "./devices.ts";
+import { diag } from "./diagnostics.ts";
 import { createDriver } from "./driver.ts";
 import { createDuplex, preview } from "./duplex/index.ts";
 import type { PlaybackClient } from "./mixer.web.ts";
@@ -123,11 +124,14 @@ export function route(
 			const source = monitor,
 				renderer = driver,
 				voice = duplex;
-			if (!source || !renderer || !voice || !valid() || !active || active.aborted) return false;
+			if (!source || !renderer || !voice || !valid() || !active || active.aborted) {
+				diag("audio.hold.unavailable");
+				return false;
+			}
 			const life = new AbortController();
 			const signal = AbortSignal.any([life.signal, active]);
 			let session: ReturnType<typeof voice.quarantine>;
-			return gap.hold({
+			const held = gap.hold({
 				check: () =>
 					valid() &&
 					source === monitor &&
@@ -140,7 +144,12 @@ export function route(
 					previews.abort();
 					previews = new AbortController();
 					session = voice.quarantine(signal, () => revoke?.());
-					return !!session && renderer.quarantine(true) && source.hold();
+					if (!session) return false;
+					if (!renderer.quarantine(true)) {
+						diag("audio.hold.renderer");
+						return false;
+					}
+					return source.hold();
 				},
 				verify: () => source.verify(),
 				release() {
@@ -150,6 +159,8 @@ export function route(
 					source.release();
 				},
 			});
+			diag(held ? "audio.hold.accepted" : "audio.hold.rejected");
+			return held;
 		},
 		reconnect: (fresh: () => Promise<boolean>) => gap.reconnect(fresh),
 		close() {

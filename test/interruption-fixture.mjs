@@ -7,6 +7,7 @@ export async function muted(mode = "playing", hardware = false, startMuted = tru
 	const voice = new AbortController();
 	const room = { online: true, owner: true, awaiting: false };
 	const events = [];
+	const codes = [];
 	const tap = Object.assign(new EventTarget(), {
 		enabled: true,
 		muted: false,
@@ -53,7 +54,11 @@ export async function muted(mode = "playing", hardware = false, startMuted = tru
 	const system = voiceSystem(voice.signal, () => true, f.mix, f.begin);
 	const duplex = createDuplex(voice.signal, system);
 	duplex.prepare(true);
-	await duplex.start({ trace: () => () => {}, emit: (e) => events.push(e.type), transport: () => room });
+	await duplex.start({
+		trace: () => (code) => codes.push(code),
+		emit: (e) => events.push(e.type),
+		transport: () => room,
+	});
 	await Promise.resolve();
 	const stale = processors[0].onaudioprocess;
 	if (mode !== "voice") {
@@ -94,6 +99,7 @@ export async function muted(mode = "playing", hardware = false, startMuted = tru
 		voice,
 		room,
 		events,
+		codes,
 		tap,
 		stale,
 		system,

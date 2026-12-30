@@ -51,8 +51,8 @@ class Duplex implements DuplexDriver {
 				if (this.#running) this.#blockAudio();
 			},
 			onContextState: (context) => {
-				if (this.#retained?.headset && !isRunning(context)) this.#releaseDuplex();
-				if (String(context.state) === "interrupted") this.#cancelReturn();
+				if (this.#retained?.headset && !isRunning(context)) this.#releaseDuplex("output");
+				if (String(context.state) === "interrupted") this.#cancelReturn("output");
 				this.#log(`playback context ${this.#describe(context)}`);
 				if (this.#running && context.state === "running" && this.#blocked) {
 					this.#blocked = false;
@@ -83,7 +83,7 @@ class Duplex implements DuplexDriver {
 	policyGuard() {
 		const prior = this.#restoreAudio;
 		return () => {
-			if (this.#running && prior === this.#restoreAudio) this.#releaseDuplex();
+			if (this.#running && prior === this.#restoreAudio) this.#releaseDuplex("guard");
 		};
 	}
 	#held = false;
@@ -92,10 +92,8 @@ class Duplex implements DuplexDriver {
 			track = this.#micStream?.getAudioTracks()[0],
 			lease = this.#output.attached(),
 			proof = this.#continuity;
+		if (!proof?.() || !this.#muted || this.inputRequested) return void this.#client?.trace()("voice.hold.duplex");
 		if (
-			!proof?.() ||
-			!this.#muted ||
-			this.inputRequested ||
 			!context ||
 			!track ||
 			!lease ||
@@ -103,9 +101,9 @@ class Duplex implements DuplexDriver {
 			context.state === "closed" ||
 			this.#playback.existingContext !== context
 		)
-			return;
+			return void this.#client.trace()("voice.hold.graph");
 		this.#held = true;
-		this.#cancelReturn();
+		this.#cancelReturn("hold");
 		this.#playback.quarantine();
 		const check = () =>
 			this.#running &&
@@ -154,16 +152,16 @@ class Duplex implements DuplexDriver {
 				return this.#activation.rejoin();
 			case "deny":
 				this.#continuity = undefined;
-				return this.#cancelReturn();
+				return this.#cancelReturn("deny");
 			case "disconnect":
 				this.#continuity = undefined;
 				if (this.#client.transport().owner && this.#deviceMuted && this.#activation.pending) {
 					this.#client.trace()("voice.activate.wait-room");
 					if (this.#joining) this.#disconnectInput();
 				} else {
-					this.#cancelReturn();
+					this.#cancelReturn("room");
 					this.#headset.cancel();
-					if (command.forbidden || this.#retained) this.#releaseDuplex();
+					if (command.forbidden || this.#retained) this.#releaseDuplex("room");
 				}
 		}
 	}
@@ -199,8 +197,8 @@ class Duplex implements DuplexDriver {
 		} else if (document.hidden && (!this.#switch || this.#switch.returned))
 			this.#switch = { start: Date.now(), returned: false };
 		this.#transition.hidden(event.type !== "pagehide" && document.hidden);
-		if (event.type === "pagehide" && this.#retained) this.#releaseDuplex();
-		if (!this.#joining || event.type === "pagehide") this.#cancelReturn();
+		if (event.type === "pagehide" && this.#retained) this.#releaseDuplex("pagehide");
+		if (!this.#joining || event.type === "pagehide") this.#cancelReturn("visibility");
 
 		if (document.hidden || !this.#running) return;
 		if (this.#switch) this.#switch.returned = true;
@@ -220,7 +218,7 @@ class Duplex implements DuplexDriver {
 		this.#client.trace()("voice.track-alone.signal");
 		const held = this.#retained;
 		if (held) {
-			if (!held.valid() || (held.headset && !held.expectMute)) return this.#releaseDuplex();
+			if (!held.valid() || (held.headset && !held.expectMute)) return this.#releaseDuplex("mute");
 			held.expectMute = false;
 			return;
 		}
@@ -241,11 +239,33 @@ class Duplex implements DuplexDriver {
 		this.#transition.muted(track, lease);
 	};
 
-	readonly #releaseDuplex = () => {
+	readonly #trackEnded = () => {
+		this.#client.trace()("voice.track.ended");
+		this.#releaseDuplex("ended");
+	};
+
+	readonly #releaseDuplex = (
+		cause:
+			| "output"
+			| "guard"
+			| "room"
+			| "pagehide"
+			| "mute"
+			| "follow"
+			| "processor"
+			| "muted"
+			| "input"
+			| "shutdown"
+			| "ended"
+			| "lease"
+			| "session"
+			| "unmute",
+	) => {
+		this.#client.trace()(`voice.release.${cause}`);
 		this.#client.trace()("voice.release-policy");
 		if (this.#retained) {
 			this.#endRetention();
-			this.#cancelReturn();
+			this.#cancelReturn("policy");
 		}
 		this.#headset.cancel();
 		this.#restorePolicy();
@@ -258,8 +278,8 @@ class Duplex implements DuplexDriver {
 
 	#followTrack(stream: MediaStream): void {
 		const track = stream.getAudioTracks()[0];
-		if (!track || track.readyState !== "live" || track.muted || !track.enabled) this.#releaseDuplex();
-		track?.addEventListener("ended", this.#releaseDuplex);
+		if (!track || track.readyState !== "live" || track.muted || !track.enabled) this.#releaseDuplex("follow");
+		track?.addEventListener("ended", this.#trackEnded);
 		track?.addEventListener("mute", this.#trackMuted);
 	}
 
@@ -267,13 +287,16 @@ class Duplex implements DuplexDriver {
 		this.#headset.cancel();
 		this.#transition.hidden(false);
 		const track = this.#micStream?.getAudioTracks()[0];
-		track?.removeEventListener("ended", this.#releaseDuplex);
+		track?.removeEventListener("ended", this.#trackEnded);
 		track?.removeEventListener("mute", this.#trackMuted);
 	}
 
-	#cancelReturn() {
+	#cancelReturn(
+		cause: "output" | "hold" | "deny" | "room" | "visibility" | "policy" | "toggle" | "processor" | "input",
+	) {
 		this.#activation.cancel();
 		if (this.#joining) {
+			this.#client.trace()(`voice.cancel.${cause}`);
 			this.#client.trace()("voice.cancel-return");
 			this.#disconnectInput();
 			this.#update();
@@ -281,10 +304,11 @@ class Duplex implements DuplexDriver {
 	}
 
 	readonly #device = (muted: boolean) => {
+		this.#client.trace()(muted ? "voice.toggle.mute" : "voice.toggle.activate");
 		if (this.#held) return;
 		this.#client.trace()(muted ? "voice.device-mute" : "voice.activate");
 		if (!this.#running) return;
-		this.#cancelReturn();
+		this.#cancelReturn("toggle");
 		if (muted) {
 			if (!this.#muted || this.#deviceMuted) {
 				this.#setMuted(true, true);
@@ -366,9 +390,14 @@ class Duplex implements DuplexDriver {
 			this.#micProcessor = processor;
 			this.#joining = !!authorized;
 			if (authorized) trace("voice.admit.joining");
-			let first = true;
+			let first = true,
+				firstCallback = !!authorized;
 			this.#client.emit({ type: "input-ready", trace });
 			processor.onaudioprocess = (event) => {
+				if (firstCallback) {
+					firstCallback = false;
+					trace(processor === this.#micProcessor ? "voice.processor.first" : "voice.processor.stale");
+				}
 				if (processor !== this.#micProcessor || !this.#running) return;
 				if (authorized) {
 					if (this.#deviceMuted && this.#client.transport().owner && !this.#client.transport().online) {
@@ -384,8 +413,8 @@ class Duplex implements DuplexDriver {
 					) {
 						this.#miss("processor", trace);
 						trace("voice.cancel-return.processor");
-						if (this.#retained) this.#releaseDuplex();
-						else this.#cancelReturn();
+						if (this.#retained) this.#releaseDuplex("processor");
+						else this.#cancelReturn("processor");
 						return;
 					}
 					this.#endRetention();
@@ -439,7 +468,7 @@ class Duplex implements DuplexDriver {
 					this.#headset.mute(track, this.#restoreAudio, lease, true);
 					this.#headset.playback();
 					this.#restorePolicy();
-				} else this.#releaseDuplex();
+				} else this.#releaseDuplex("muted");
 			}
 			if (track && lease && !lease.aborted && this.#ready()) {
 				const same = currentPolicy();
@@ -559,8 +588,8 @@ class Duplex implements DuplexDriver {
 		this.#client.trace()(isRunning(micAudioContext) ? "voice.mic.running" : "voice.mic.not-running");
 		this.#log(`mic context ${micAudioContext.state}`);
 		if (!isRunning(micAudioContext)) {
-			if (this.#retained?.headset) this.#releaseDuplex();
-			else this.#cancelReturn();
+			if (this.#retained?.headset) this.#releaseDuplex("input");
+			else this.#cancelReturn("input");
 		}
 		this.#checkContext(micAudioContext);
 	};
@@ -589,7 +618,7 @@ class Duplex implements DuplexDriver {
 		this.#running = false;
 		this.#switch = undefined;
 		this.#unfollowTrack();
-		this.#releaseDuplex();
+		this.#releaseDuplex("shutdown");
 		this.#activation.cancel();
 		this.#unobserve?.();
 		this.#unobserve = undefined;

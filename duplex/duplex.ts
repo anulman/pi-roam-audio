@@ -192,7 +192,7 @@ export class HeadsetDuplex {
 export function keepDuplex(
 	release: () => void,
 	track: MediaStreamTrack,
-	end: () => void,
+	end: (cause: "lease" | "session" | "unmute") => void,
 	lease: AbortSignal | undefined,
 	headset: boolean,
 ) {
@@ -225,11 +225,11 @@ export function keepDuplex(
 		};
 		if (session.state === "interrupted" || !valid()) return;
 		const { signal } = lifetime;
-		lease?.addEventListener("abort", end, { signal });
+		lease?.addEventListener("abort", () => end("lease"), { signal });
 		session.addEventListener(
 			"statechange",
 			() => {
-				if (!valid()) end();
+				if (!valid()) end("session");
 			},
 			{ signal },
 		);
@@ -238,7 +238,7 @@ export function keepDuplex(
 			"unmute",
 			() => {
 				held.expectMute = false;
-				if (!valid()) end();
+				if (!valid()) end("unmute");
 			},
 			{ signal },
 		);
