@@ -28,6 +28,8 @@ for (const first of ["action", "context"])
 		assert.equal(f.el.currentTime, 34);
 		assert.deepEqual(f.log, ["gesture", "attach", "open", "play", "play"]);
 		lease.cancel();
+		assert.equal(f.el.paused, false);
+		f.grant.abort();
 		assert.equal(f.handlers.size, 0);
 		assert.equal(f.media.metadata, null);
 		assert.equal(f.el.paused, true);
@@ -42,10 +44,12 @@ for (const reason of [
 	"visibility",
 	"exit",
 	"share-off",
+	"seek",
+	"expired",
 	"lock-off",
 	"change-source",
 ])
-	test(`no stale Play after ${reason}`, async () => {
+	test(`no stale Play after ${reason}`, async (t) => {
 		const f = setup();
 		const lease = await playing(f);
 		f.transition("suspended");
@@ -58,6 +62,11 @@ for (const reason of [
 		if (reason === "visibility") f.visibility("visible");
 		if (reason === "share-off") f.client.dispatch({ ...f.settings, shared: false });
 		if (reason === "lock-off") f.client.dispatch({ ...f.settings, lock: false });
+		if (reason === "seek") f.action("seekto", { seekTime: 77 });
+		if (reason === "expired") {
+			const now = Date.now();
+			t.mock.method(Date, "now", () => now + 10001);
+		}
 		if (reason === "pause" || reason === "stop") f.action(reason);
 		if (reason === "change-source") f.action("nexttrack");
 		f.transition("running");
@@ -178,4 +187,71 @@ test("ordered notifications have immutable snapshots, no context or source and c
 			true,
 		);
 	}
+});
+
+test("Voice joins an active player and can leave and rejoin without a second native source", async () => {
+	const f = setup();
+	assert(f.play());
+	await Promise.resolve();
+	f.seek(8);
+	const title = f.media.metadata;
+	const voice = f.begin();
+	voice.attach(f.ctx);
+	f.client.dispatch({ ...f.settings, quiet: true });
+	assert.equal(f.client.snapshot().gain, 0.2);
+	voice.cancel();
+	assert.equal(f.client.snapshot().prepared, false);
+	assert.equal(f.client.snapshot().gain, 1);
+	assert.equal(f.media.metadata, title);
+	assert.equal(f.el.currentTime, 8);
+	const again = f.begin();
+	again.attach(f.ctx);
+	assert.equal(f.client.snapshot().gain, 0.2);
+	assert.deepEqual(f.log, ["open", "play", "attach"]);
+	again.cancel();
+	f.mix.release(f.ctx);
+	assert.equal(f.ctx.state, "running");
+	f.client.dispatch({ type: "stop" });
+	assert.equal(f.ctx.state, "closed");
+	assert.equal(f.handlers.size, 0);
+});
+
+for (const command of ["pause", "stop", "revoke"])
+	test(`pending async URL never starts after ${command}`, async () => {
+		const f = setup();
+		const result = Promise.withResolvers();
+		let opening;
+		f.frame.open = (_, signal) => {
+			opening = signal;
+			return result.promise;
+		};
+		assert(f.play());
+		if (command === "revoke") f.grant.abort();
+		else f.client.dispatch({ type: command });
+		assert(opening.aborted);
+		result.resolve("https://example.test/late");
+		await new Promise((resolve) => setImmediate(resolve));
+		assert.equal(f.el.src, "");
+		assert(f.el.paused);
+		if (command === "pause") {
+			f.frame.open = async () => "https://example.test/fresh";
+			assert(f.client.dispatch({ type: "play" }));
+			await new Promise((resolve) => setImmediate(resolve));
+			assert.equal(f.el.src, "https://example.test/fresh");
+			assert(!f.el.paused);
+		}
+		f.grant.abort();
+	});
+
+test("a pending foreground URL cannot start after hiding", async () => {
+	const f = setup();
+	const result = Promise.withResolvers();
+	f.frame.open = () => result.promise;
+	assert(f.play());
+	f.visibility("hidden");
+	result.resolve("https://example.test/late");
+	await new Promise((resolve) => setImmediate(resolve));
+	assert(f.el.paused);
+	assert(!f.el.src);
+	f.grant.abort();
 });

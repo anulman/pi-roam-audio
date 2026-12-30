@@ -80,7 +80,10 @@ export function serve(scope: WorkerScope) {
 			const range = request.headers.get("Range");
 			const parts = range?.match(/^bytes=(\d+)-(\d*)$/);
 			let at = parts ? Number(parts[1]) : 0;
-			const end = parts?.[2] ? Math.min(size - 1, Number(parts[2])) : size - 1;
+			// End long range responses so a paused seek can reopen at its new offset before old prefetch drains the budget.
+			const end = parts
+				? Math.min(size - 1, parts[2] ? Number(parts[2]) : size - 1, at + 1024 * 1024 - 1)
+				: size - 1;
 			if ((range && !parts) || !Number.isSafeInteger(at) || end < at) {
 				stop();
 				return new Response(null, { status: 416, headers: { "Content-Range": `bytes */${size}` } });

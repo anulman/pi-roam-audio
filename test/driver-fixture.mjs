@@ -1,4 +1,5 @@
 import { createDriver } from "../driver.ts";
+import { AudioMix } from "../system.ts";
 
 export function setup() {
 	const handlers = new Map();
@@ -59,7 +60,7 @@ export function setup() {
 		},
 	});
 	const done = new AbortController();
-	const frame = {
+	const frame = Object.assign(new EventTarget(), {
 		ready: Promise.resolve(true),
 		signal: done.signal,
 		createAudio: () => el,
@@ -71,7 +72,7 @@ export function setup() {
 		dispose() {
 			done.abort();
 		},
-	};
+	});
 	const ctx = Object.assign(new EventTarget(), {
 		state: "running",
 		currentTime: 0,
@@ -101,7 +102,19 @@ export function setup() {
 		},
 	});
 	const grant = new AbortController();
-	const { client, begin } = createDriver(grant.signal, () => true, frame);
+	const mix = new AudioMix();
+	globalThis.AudioContext = class extends EventTarget {
+		constructor() {
+			super();
+			Object.assign(this, ctx);
+		}
+		async close() {
+			this.state = "closed";
+			log.push("close");
+		}
+	};
+	const shared = mix.acquire();
+	const { client, begin } = createDriver(grant.signal, () => true, mix, undefined, frame);
 	const settings = { type: "configure", shared: true, duck: true, quiet: false, lock: true };
 	client.dispatch(settings);
 	const action = (action, options = {}) => handlers.get(action)?.({ action, ...options });
@@ -111,7 +124,7 @@ export function setup() {
 		doc.visibilityState = state;
 		doc.dispatchEvent(new Event("visibilitychange"));
 	};
-	const transition = (state, node = ctx) => {
+	const transition = (state, node = shared) => {
 		node.state = state;
 		node.dispatchEvent(new Event("statechange"));
 	};
@@ -126,7 +139,8 @@ export function setup() {
 		handlers,
 		session,
 		log,
-		ctx,
+		ctx: shared,
+		mix,
 		el,
 		frame,
 		client,

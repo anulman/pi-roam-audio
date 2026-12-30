@@ -1,5 +1,6 @@
 # Native stream transport
 
+FLAC frame and seek parsing adapted from `flac-frame.ts` and `flac.ts` at https://github.com/anulman/pi-roam-music/tree/ae0c064c6dd3453ed1eb2625a39a40e65315ff99.
 Adapted from `native-frame.ts`, `http.ts` and `stream-worker.ts` at https://github.com/anulman/pi-roam-music/tree/101118d3378b1ffa2a7990592f8309b4972dae76.
 
 MIT License

@@ -25,3 +25,5 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+`duplex/` adapts the browser-only audio engine, echo, activation and playback pipeline of [Pi Roam Voice](https://github.com/anulman/pi-roam-voice/tree/90f234570a74a33c4519c6325b166ef93c976c30) under the same MIT notice in [LICENSE](LICENSE).

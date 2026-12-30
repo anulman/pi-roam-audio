@@ -157,7 +157,8 @@ test("two clients coexist; only the approved role can bind, and old ports expire
 		assert(attached.aborted);
 		await turn();
 		assert(!b.read(host) && c.read(host));
-		assert(!p.provider(a.key) && !participant.begin() && !q.client(b.key, {}, grant.signal));
+		assert(!p.provider(a.key) && !q.client(b.key, {}, grant.signal));
+		assert.throws(() => participant.openDuplex(grant.signal), { name: "InvalidStateError" });
 		const binding = c.read(host).client(c.key, {}, grant.signal);
 		await host.reload([a, b, audio, impostor], ctx);
 		await turn();

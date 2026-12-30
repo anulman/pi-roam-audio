@@ -57,6 +57,7 @@ const model = host({
 						pending = false;
 						break;
 					case "seek":
+						pending = false;
 						f.action("seekto", { seekTime: 91 });
 						break;
 					case "vol":

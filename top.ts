@@ -1,0 +1,48 @@
+import type { MediaFile } from "./driver-contract.ts";
+import { Playlist } from "./mse.ts";
+export class Top extends EventTarget {
+	readonly #alive = new AbortController();
+	readonly signal = this.#alive.signal;
+	readonly loaded = Promise.resolve(true);
+	readonly ready = this.loaded;
+	readonly streaming = true;
+	readonly queue = new Playlist();
+	static create() {
+		if (typeof document !== "undefined" && document.body && window.top === window) return new Top();
+	}
+	supports(file: MediaFile) {
+		return !this.signal.aborted && (!!file.blob || file.mime === "audio/flac");
+	}
+	createAudio() {
+		if (!this.signal.aborted) return document.createElement("audio");
+	}
+
+	open(file: MediaFile, signal: AbortSignal, audio: HTMLAudioElement, failed: () => void): string | Promise<string> {
+		this.signal.throwIfAborted();
+		signal.throwIfAborted();
+		if (audio.ownerDocument !== document) throw Error("Wrong playback document");
+		if (file.blob) {
+			const lifetime = AbortSignal.any([signal, this.signal]);
+			const publish = (blob: Blob) => {
+				lifetime.throwIfAborted();
+				if (
+					!(blob instanceof Blob) ||
+					!blob.size ||
+					(file.size && file.size !== blob.size) ||
+					audio.ownerDocument !== document
+				)
+					throw Error("Invalid media blob");
+				const url = URL.createObjectURL(blob);
+				lifetime.addEventListener("abort", () => URL.revokeObjectURL(url), { once: true });
+				return url;
+			};
+			const result = file.blob(lifetime);
+			return result instanceof Blob ? publish(result) : result.then(publish);
+		}
+		return this.queue.open(file, AbortSignal.any([signal, this.signal]), audio, failed);
+	}
+	dispose() {
+		this.queue.select();
+		this.#alive.abort();
+	}
+}

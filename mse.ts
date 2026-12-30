@@ -1,0 +1,310 @@
+import type { MediaFile, Selection } from "./driver-contract.ts";
+import { openFlac } from "./mse-flac.ts";
+import { type Chunk, raw } from "./mse-read.ts";
+
+const codec = 'audio/mp4; codecs="fLaC"';
+const managed = () => (window as Window & { ManagedMediaSource?: typeof MediaSource }).ManagedMediaSource;
+function engine() {
+	for (const type of [globalThis.MediaSource, managed()]) if (type?.isTypeSupported(codec)) return type;
+}
+class Slot {
+	readonly file: MediaFile;
+	readonly live = new AbortController();
+	#first?: Chunk;
+	#warm?: AbortController;
+	#initial?: Promise<Chunk>;
+	#tried = false;
+	constructor(file: MediaFile) {
+		this.file = file;
+	}
+	async #head(signal: AbortSignal) {
+		const reader = raw(this.file, 0, signal);
+		try {
+			const result = await reader.read();
+			signal.throwIfAborted();
+			if (result.done) throw Error("Empty provider");
+			this.#first = result.value;
+			return result.value;
+		} finally {
+			await reader.cancel().catch(() => {});
+		}
+	}
+	warm() {
+		if (this.#first || this.#tried || this.live.signal.aborted) return;
+		this.#tried = true;
+		const warm = new AbortController();
+		this.#warm = warm;
+		const signal = AbortSignal.any([warm.signal, this.live.signal]);
+		const attempt = this.#head(signal);
+		this.#initial = attempt;
+		void attempt
+			.catch(() => {})
+			.finally(() => {
+				if (this.#initial === attempt) this.#initial = undefined;
+			});
+	}
+	park() {
+		if (this.#warm) {
+			this.#warm.abort();
+			this.#warm = undefined;
+			this.#initial = undefined;
+			this.#tried = !!this.#first;
+		}
+	}
+	async promote(signal: AbortSignal, level?: () => number) {
+		const previous = this.#initial;
+		if (previous) {
+			const warm = this.#warm;
+			const cancel = () => warm?.abort();
+			signal.addEventListener("abort", cancel, { once: true });
+			try {
+				await previous;
+			} finally {
+				signal.removeEventListener("abort", cancel);
+			}
+		}
+		signal.throwIfAborted();
+		return openFlac(this.file, this.#first ?? (await this.#head(signal)), signal, level);
+	}
+}
+
+export class Playlist extends EventTarget {
+	readonly inline = typeof window !== "undefined" && !!managed();
+
+	#level = 1;
+	level(value: number) {
+		if (value === this.#level) return;
+		this.#level = value;
+		this.dispatchEvent(new Event("level"));
+	}
+	#speech = false;
+	voice(active: boolean) {
+		if (this.#speech === active) return;
+		this.#speech = active;
+		this.dispatchEvent(new Event("voice"));
+	}
+	get policy() {
+		return this.#speech ? { ahead: 0.145, refill: 0.12 } : { ahead: 0.34, refill: 0.27 };
+	}
+	#current?: MediaFile;
+	#slots = new Map<MediaFile, Slot>();
+	#playing = false;
+	select(items?: Selection) {
+		const files: (MediaFile | undefined)[] = items ? [items.current, items.next, items.previous] : [];
+		if (items?.current !== this.#current) this.#playing = false;
+		this.#current = items?.current;
+		for (const [file, slot] of this.#slots)
+			if (!files.includes(file)) {
+				slot.live.abort();
+				this.#slots.delete(file);
+			}
+		for (const file of files)
+			if (file && !file.blob && file.mime === "audio/flac" && !this.#slots.has(file))
+				this.#slots.set(file, new Slot(file));
+		this.playing(this.#playing);
+	}
+	playing(active: boolean) {
+		this.#playing = active;
+		for (const [file, slot] of this.#slots)
+			if (file !== this.#current) {
+				if (active) slot.warm();
+				else slot.park();
+			}
+	}
+	open(file: MediaFile, signal: AbortSignal, audio: HTMLAudioElement, failed: () => void) {
+		const type = engine();
+		if (!type || file.mime !== "audio/flac") throw Error("Unsupported MediaSource format");
+		const slot = this.#slots.get(file) ?? new Slot(file);
+		const life = AbortSignal.any([slot.live.signal, signal]);
+		const source = new type();
+		const url = URL.createObjectURL(source);
+		const remote = audio.disableRemotePlayback;
+		if (type === managed()) audio.disableRemotePlayback = true;
+		life.addEventListener(
+			"abort",
+			() => {
+				URL.revokeObjectURL(url);
+				if (type === managed()) audio.disableRemotePlayback = remote;
+			},
+			{ once: true },
+		);
+		source.addEventListener(
+			"sourceopen",
+			() => {
+				void pump(source, slot, audio, life, failed, this.inline ? () => this.#level : undefined, this).catch(
+					() => {
+						if (!life.aborted) failed();
+					},
+				);
+			},
+			{ once: true, signal: life },
+		);
+		return url;
+	}
+}
+function update(buffer: SourceBuffer, signal: AbortSignal, action: () => void) {
+	signal.throwIfAborted();
+	return new Promise<void>((resolve, reject) => {
+		const scope = new AbortController();
+		const end = (event: Event) => {
+			scope.abort();
+			if (event.type === "updateend") resolve();
+			else reject(Error("Invalid media update"));
+		};
+		for (const event of ["updateend", "error", "abort"])
+			buffer.addEventListener(event, end, { signal: scope.signal });
+		signal.addEventListener("abort", end, { signal: scope.signal });
+		try {
+			action();
+		} catch (error) {
+			scope.abort();
+			reject(error);
+		}
+	});
+}
+function covering(ranges: TimeRanges, time: number) {
+	for (let i = 0; i < ranges.length; i++)
+		if (ranges.start(i) <= time + 0.00005 && ranges.end(i) > time) return ranges.end(i);
+	return time;
+}
+const cues = new WeakMap<HTMLAudioElement, TextTrack>();
+async function pump(
+	source: MediaSource,
+	slot: Slot,
+	audio: HTMLAudioElement,
+	life: AbortSignal,
+	failed: () => void,
+	level: (() => number) | undefined,
+	playlist: Playlist,
+) {
+	const track = await slot.promote(life, level);
+	life.throwIfAborted();
+	const buffer = source.addSourceBuffer(codec);
+	source.duration = track.duration;
+	await update(buffer, life, () => buffer.appendBuffer(track.config));
+	buffer.appendWindowEnd = track.duration + 0.001;
+	let task: AbortController | undefined;
+	let dirty = false;
+	let seeking = false;
+	let discard = false;
+	let priming = false;
+	let cue: VTTCue | undefined;
+	const cueTrack = level ? (cues.get(audio) ?? audio.addTextTrack("metadata")) : undefined;
+	if (cueTrack) {
+		cueTrack.mode = "hidden";
+		cues.set(audio, cueTrack);
+		life.addEventListener(
+			"abort",
+			() => {
+				if (cue?.track === cueTrack) cueTrack.removeCue(cue);
+			},
+			{ once: true },
+		);
+	}
+	const run = async (signal: AbortSignal) => {
+		while (!signal.aborted) {
+			if (seeking || discard) {
+				priming = seeking;
+				seeking = false;
+				discard = false;
+				if (level && buffer.buffered.length) {
+					await update(buffer, life, () => buffer.remove(0, Infinity));
+					continue;
+				}
+			}
+			if (audio.paused && !priming && !audio.seeking) return;
+			const now = Math.max(0, Math.min(track.duration - 0.0001, audio.currentTime));
+			const end = covering(buffer.buffered, now);
+			if (end >= track.duration - 0.00005) {
+				if (source.readyState === "open") source.endOfStream();
+				return;
+			}
+			const policy = playlist.policy;
+			if (end - now >= (level ? policy.ahead : audio.paused ? 0.6 : 4)) {
+				priming = false;
+				if (audio.paused) track.reset();
+				if (cueTrack && !audio.paused) {
+					if (cue?.track === cueTrack) cueTrack.removeCue(cue);
+					cue = new VTTCue(end - policy.refill, end, "");
+					cue.addEventListener("enter", wake, { once: true, signal: life });
+					cueTrack.addCue(cue);
+				}
+				return;
+			}
+			const segment = await track.segment(end, signal);
+			signal.throwIfAborted();
+			const ranges = buffer.buffered;
+			if (ranges.length && ranges.start(0) < now - 8) await update(buffer, life, () => buffer.remove(0, now - 4));
+			if (ranges.length && ranges.end(ranges.length - 1) > now + 10)
+				await update(buffer, life, () => buffer.remove(now + 7, Infinity));
+			signal.throwIfAborted();
+			try {
+				await update(buffer, life, () => buffer.appendBuffer(segment.data));
+			} catch (error) {
+				if (!(error instanceof DOMException) || error.name !== "QuotaExceededError" || now < 1) throw error;
+				await update(buffer, life, () => buffer.remove(0, now - 1));
+				signal.throwIfAborted();
+				await update(buffer, life, () => buffer.appendBuffer(segment.data));
+			}
+			if (segment.last && covering(buffer.buffered, now) >= track.duration - 0.00005) {
+				source.endOfStream();
+				return;
+			}
+		}
+	};
+	const wake = () => {
+		if (life.aborted) return;
+		if (task) {
+			dirty = true;
+			return;
+		}
+		dirty = false;
+		const attempt = new AbortController();
+		task = attempt;
+		const signal = AbortSignal.any([life, attempt.signal]);
+		void run(signal)
+			.catch(() => {
+				if (!signal.aborted) failed();
+			})
+			.finally(() => {
+				task = undefined;
+				if (dirty) wake();
+			});
+	};
+	if (level) {
+		playlist.addEventListener("voice", wake, { signal: life });
+		playlist.addEventListener(
+			"level",
+			() => {
+				if (!audio.paused || audio.ended) return;
+				discard = true;
+				track.reset();
+				task?.abort();
+				wake();
+			},
+			{ signal: life },
+		);
+	}
+	for (const name of ["play", "playing", "waiting", "timeupdate", "seeked"])
+		audio.addEventListener(name, wake, { signal: life });
+	audio.addEventListener(
+		"seeking",
+		() => {
+			seeking = true;
+			track.reset();
+			task?.abort();
+			wake();
+		},
+		{ signal: life },
+	);
+	audio.addEventListener(
+		"pause",
+		() => {
+			track.reset();
+			task?.abort();
+		},
+		{ signal: life },
+	);
+	source.addEventListener("startstreaming", wake, { signal: life });
+	wake();
+}

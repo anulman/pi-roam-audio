@@ -95,3 +95,24 @@ test("devicechange retires handles and loss during collection cannot repopulate 
 	assert.equal(await collecting, "stale");
 	assert.deepEqual(hub.snapshot().devices, []);
 });
+
+test("the running graph owns shared selection even when no native track plays", async () => {
+	const { hub, target, grant } = setup();
+	const context = Object.assign(new EventTarget(), { state: "running", async setSinkId() {} });
+	hub.duplex(context, grant.signal, () => true);
+	await hub.refresh();
+	assert(hub.snapshot().canSelectOutput && !hub.snapshot().canPick);
+	hub.renderer({ ...target, shared: true, context });
+	await hub.refresh();
+	assert(hub.snapshot().canSelectOutput);
+	hub.renderer();
+	context.state = "suspended";
+	context.dispatchEvent(new Event("statechange"));
+	assert(!hub.snapshot().canSelectOutput);
+	context.state = "running";
+	context.dispatchEvent(new Event("statechange"));
+	await hub.refresh();
+	assert(hub.snapshot().canSelectOutput);
+	grant.abort();
+	assert(!hub.snapshot().canSelectOutput);
+});

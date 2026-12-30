@@ -1,6 +1,15 @@
 import type { StartRequest } from "./contract.web.ts";
 
 const lifetimeMs = 10000;
+export function liveStart() {
+	const start = Date.now();
+	const clock = performance.now();
+	return () => {
+		const age = Date.now() - start;
+		const elapsed = performance.now() - clock;
+		return age >= 0 && age < lifetimeMs && elapsed >= 0 && elapsed < lifetimeMs;
+	};
+}
 type Phase = "issued" | "decoding" | "decoded" | "fallback" | "prepared";
 type Session = Partial<EventTarget> & { type?: string; state?: string };
 export function session() {
@@ -30,8 +39,7 @@ export function startRequests(
 		if (!(signal instanceof AbortSignal) || signal.aborted) return;
 		const controller = new AbortController();
 		const observing = new AbortController();
-		const start = Date.now();
-		const clock = performance.now();
+		const timely = liveStart();
 		let timer: ReturnType<typeof setTimeout> | undefined;
 		const token: StartRequest = Object.freeze({
 			signal: controller.signal,
@@ -54,12 +62,10 @@ export function startRequests(
 			let paused = media?.playbackState === "paused" && primerPaused === true;
 			function valid() {
 				try {
-					const age = Date.now() - start;
-					const elapsed = performance.now() - clock;
 					if (
 						current?.token !== token ||
 						signal.aborted ||
-						!(age >= 0 && age < lifetimeMs && elapsed >= 0 && elapsed < lifetimeMs) ||
+						!timely() ||
 						!live() ||
 						context.state !== "running" ||
 						document.visibilityState !== "hidden" ||

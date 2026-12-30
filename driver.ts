@@ -4,16 +4,20 @@ import type { DeviceHub } from "./devices.ts";
 import { diag } from "./diagnostics.ts";
 import type { Driver, DriverCommand, DriverEventName, Item, Selection, Snapshot } from "./driver-contract.ts";
 import { sessionInterrupted } from "./hold.ts";
-import { NativeFrame } from "./native-frame.ts";
-import { PreparedAudio } from "./prime.ts";
-import { session, startRequests } from "./request.ts";
 
+import { PreparedAudio } from "./prime.ts";
+import { liveStart, session, startRequests } from "./request.ts";
+
+import type { AudioMix } from "./system.ts";
+import { Top } from "./top.ts";
+
+type VoiceLease = { lease: AbortController; muted?: () => AbortSignal | undefined };
 type Policy = Extract<DriverCommand, { type: "configure" }>;
 type Output = {
 	element: HTMLAudioElement;
 	shared?: {
 		context: AudioContext;
-		gain: GainNode;
+		gain?: GainNode;
 		target: number;
 		requests: ReturnType<typeof startRequests>;
 		primerPaused: boolean;
@@ -43,10 +47,11 @@ const activeGesture = () => visible() && navigator.userActivation?.isActive !== 
 export function createDriver(
 	signal: AbortSignal,
 	current: () => boolean,
-	frame = NativeFrame.create(),
+	mix: AudioMix,
 	devices?: DeviceHub,
+	frame = Top.create(),
 ) {
-	const player = new Transport(signal, current, frame, devices);
+	const player = new Transport(signal, current, mix, frame, devices);
 	const client = Object.assign(player.events, {
 		...(devices ? { devices: devices.client(signal, current, () => player.prepare()) } : {}),
 		signal,
@@ -59,7 +64,10 @@ export function createDriver(
 class Transport {
 	readonly events = new EventTarget();
 	#live: () => boolean;
-	#frame?: NativeFrame;
+	readonly #top?: Top;
+	readonly #mix: AudioMix;
+
+	#voice?: VoiceLease;
 	#ready = false;
 	#controls = new NativeControls();
 	#policy: Policy = { type: "configure", shared: false, lock: false, quiet: false, duck: false };
@@ -67,28 +75,24 @@ class Transport {
 	#track?: Track;
 	#pending?: AbortController;
 	#lease?: AbortController;
-	#return?: { track: Track; session: ReturnType<typeof session>; mode?: string };
+	#return?: { track: Track; session: ReturnType<typeof session>; mode?: string; timely: () => boolean };
 	readonly #devices?: DeviceHub;
-	constructor(signal: AbortSignal, current: () => boolean, frame?: NativeFrame, devices?: DeviceHub) {
+	constructor(signal: AbortSignal, current: () => boolean, mix: AudioMix, top?: Top, devices?: DeviceHub) {
 		this.#devices = devices;
-		this.#frame = frame;
-		this.#live = () => !signal.aborted && !!frame && !frame.signal.aborted && current();
-		signal.addEventListener(
+		this.#mix = mix;
+		this.#top = top;
+
+		this.#ready = !!top;
+		this.#live = () => !signal.aborted && !!top && !top.signal.aborted && current();
+		top?.signal.addEventListener(
 			"abort",
 			() => {
 				this.#release();
-				frame?.dispose();
 			},
 			{ once: true },
 		);
-		frame?.signal.addEventListener("abort", () => this.#release(), { once: true, signal });
-		window.addEventListener("pagehide", () => frame?.dispose(), { signal, once: true });
-		void frame?.ready.then((ok) => {
-			if (ok && this.#live()) {
-				this.#ready = true;
-				this.#emit();
-			}
-		});
+		signal.addEventListener("abort", () => top?.dispose(), { once: true });
+		window.addEventListener("pagehide", () => top?.dispose(), { signal, once: true });
 	}
 	snapshot(): Snapshot {
 		const item = this.#track;
@@ -100,7 +104,7 @@ class Transport {
 			position: item?.position ?? 0,
 			duration: item?.duration ?? 0,
 			seekable: !!item && item.duration > 0 && !item.stream.signal.aborted,
-			prepared: this.#ready && this.#live() && context?.state === "running",
+			prepared: !!this.#voice && this.#ready && this.#live() && context?.state === "running",
 			gain: context?.state === "running" ? this.#output?.shared?.target : undefined,
 		});
 	}
@@ -137,7 +141,8 @@ class Transport {
 				? {
 						key: track.key,
 						element: output.element,
-						shared: !!output.shared,
+						shared: !!output.shared?.gain,
+						context: output.shared?.context,
 						current: () =>
 							this.#live() && this.#track === track && !track.stream.signal.aborted && track.phase === "playing",
 					}
@@ -158,6 +163,7 @@ class Transport {
 		if (track !== this.#track) return;
 		if (phase !== track.phase) diag(`audio.driver.${phase}`);
 		track.phase = phase;
+		this.#top?.queue?.playing(phase === "playing");
 		track.reason = reason;
 		this.#emit();
 	}
@@ -167,7 +173,8 @@ class Transport {
 		this.#pending = undefined;
 		pending?.abort();
 	}
-	#stop() {
+	#stop(next?: Selection) {
+		this.#top?.queue?.select(next);
 		const track = this.#track;
 		this.#track = undefined;
 		this.#cancel();
@@ -183,8 +190,12 @@ class Transport {
 	#release() {
 		this.#stop();
 		this.#output = undefined;
+		this.#top?.queue?.level(1);
+		this.#top?.queue?.voice(false);
 		const lease = this.#lease;
 		this.#lease = undefined;
+		this.#voice?.lease.abort();
+		this.#voice = undefined;
 		lease?.abort();
 
 		diag("audio.revoke");
@@ -193,9 +204,10 @@ class Transport {
 	#level() {
 		const shared = this.#output?.shared;
 		if (!shared) return;
-		const lower = this.#policy.duck && this.#policy.quiet;
-		shared.gain.gain.setTargetAtTime(lower ? 0.2 : 1, shared.context.currentTime, lower ? 0.012 : 0.085);
+		const lower = !!this.#voice && this.#policy.duck && this.#policy.quiet;
+		shared.gain?.gain.setTargetAtTime(lower ? 0.2 : 1, shared.context.currentTime, lower ? 0.012 : 0.085);
 		shared.target = lower ? 0.2 : 1;
+		if (!shared.gain) this.#top?.queue?.level(shared.target);
 		diag(lower ? "audio.duck" : "audio.rise");
 	}
 	begin(): OutputLease | undefined {
@@ -203,48 +215,94 @@ class Transport {
 			!this.#live() ||
 			!activeGesture() ||
 			!this.#policy.shared ||
-			this.#lease ||
-			this.#track ||
-			sessionInterrupted()
+			this.#voice ||
+			sessionInterrupted() ||
+			!this.#ready
 		)
 			return;
-		this.#output = undefined;
-		const element = this.#frame?.createAudio();
+		const voice: VoiceLease = { lease: new AbortController() };
+		const retained = this.#output?.shared;
+		const direct = this.#track && !retained ? this.#output : undefined;
+		const element = this.#output?.element ?? this.#top?.createAudio();
 		if (!element) {
 			diag("audio.prepare.frame-miss");
 			return;
 		}
+		this.#voice = voice;
+		this.#top?.queue?.voice(true);
+		const detach = () => {
+			if (this.#voice !== voice) return;
+			this.#voice = undefined;
+			voice.lease.abort();
+			if (!this.#track || this.#track.stream.signal.aborted) return this.#release();
+			if (!this.#output?.shared) {
+				this.#lease?.abort();
+				this.#lease = undefined;
+			}
+			this.#return = undefined;
+			this.#level();
+			this.#top?.queue?.voice(false);
+			this.#emit();
+		};
+		if (retained) {
+			return {
+				cancel: detach,
+				attached: () => (this.#voice === voice ? voice.lease.signal : undefined),
+				beforeResume: (explicit) =>
+					!interrupted(retained.context) && (explicit ? visible() : retained.context.state === "running"),
+				attach: (context, proof) => {
+					if (context !== retained.context || !this.#live() || !visible() || this.#voice !== voice)
+						return detach();
+					this.#level();
+					this.#emit();
+					voice.muted = proof;
+				},
+			};
+		}
+		if (!direct) this.#output = undefined;
 		const lease = new AbortController();
 		this.#lease = lease;
 		const { signal } = lease;
 		let context: AudioContext | undefined;
-		let muted: (() => AbortSignal | undefined) | undefined;
+		let bound = false;
 		let firstRunning = false;
 		const cancel = () => {
 			if (this.#lease === lease) this.#release();
 		};
 		const bind = () => {
-			if (signal.aborted || this.#output || !context || !primer.primed || !firstRunning) return;
+			if (signal.aborted || bound || !context || (primer && !primer.primed) || !firstRunning) return;
 			if (!visible() || interrupted(context) || context.state !== "running" || !this.#live()) return cancel();
-			const primerPaused = primer.claimPause();
-			if (!primer.take()) return cancel();
+			const primerPaused = primer?.claimPause() ?? false;
+			if (primer && !primer.take()) return cancel();
 			try {
-				element.removeAttribute("src");
-				element.load();
-				const gain = context.createGain();
-				const source = context.createMediaElementSource(element);
-				signal.addEventListener(
-					"abort",
-					() => {
-						source.disconnect();
-						gain.disconnect();
-						diag("audio.native-cut");
-					},
-					{ once: true },
+				if (!direct) {
+					element.removeAttribute("src");
+					element.load();
+				}
+				this.#mix.retain(context, signal);
+				let gain: GainNode | undefined;
+				if (!this.#policy.ranges || !this.#top?.queue?.inline) {
+					const node = context.createGain();
+					gain = node;
+					const source = context.createMediaElementSource(element);
+					signal.addEventListener(
+						"abort",
+						() => {
+							source.disconnect();
+							node.disconnect();
+							diag("audio.native-cut");
+						},
+						{ once: true },
+					);
+					source.connect(node);
+					node.connect(context.destination);
+				}
+				const requests = startRequests(
+					context,
+					() => !signal.aborted && !!this.#voice && this.#live(),
+					() => this.#voice?.muted?.(),
 				);
-				source.connect(gain);
-				gain.connect(context.destination);
-				const requests = startRequests(context, () => !signal.aborted && this.#live(), muted);
+				bound = true;
 				this.#output = { element, shared: { context, gain, target: 1, requests, primerPaused } };
 				this.#level();
 				diag("audio.bind-native");
@@ -254,8 +312,8 @@ class Transport {
 				cancel();
 			}
 		};
-		const primer = new PreparedAudio(element, bind, cancel);
-		signal.addEventListener("abort", () => primer.dispose(), { once: true });
+		const primer = direct ? undefined : new PreparedAudio(element, bind, cancel);
+		signal.addEventListener("abort", () => primer?.dispose(), { once: true });
 		const state = () => {
 			if (!context || signal.aborted) return;
 			const running = context.state === "running";
@@ -271,7 +329,7 @@ class Transport {
 			);
 			if (!this.#live() || hard || context.state === "closed") return cancel();
 			if (!running) {
-				if (!this.#output) {
+				if (!bound) {
 					if (firstRunning) cancel();
 					return;
 				}
@@ -283,11 +341,11 @@ class Transport {
 				firstRunning = true;
 				diag("audio.first-running");
 			}
-			if (!this.#output) return bind();
+			if (!bound) return bind();
 			const intent = this.#return;
 			this.#return = undefined;
 			if (
-				intent &&
+				intent?.timely() &&
 				this.#track === intent.track &&
 				this.#controls.owns(intent.track.key) &&
 				intent.session === session() &&
@@ -305,22 +363,22 @@ class Transport {
 			() => {
 				this.#return = undefined;
 				diag(visible() ? "audio.hide.return" : "audio.hide");
-				if (!this.#output && !visible()) cancel();
+				if (!bound && !visible()) detach();
 			},
 			{ signal },
 		);
 		return {
-			cancel,
-			attached: () => (context && this.#lease === lease && !signal.aborted ? signal : undefined),
+			cancel: detach,
+			attached: () => (context && this.#voice === voice ? voice.lease.signal : undefined),
 			beforeResume: (explicit) =>
 				!context ||
 				signal.aborted ||
 				(!interrupted(context) && (explicit ? visible() : context.state === "running")),
 			attach: (ctx, proof) => {
 				if (signal.aborted || context) return;
-				if (!visible() || !this.#live()) return cancel();
+				if (!visible() || !this.#live()) return detach();
 				context = ctx;
-				muted = proof;
+				voice.muted = proof;
 
 				context.addEventListener("statechange", state, { signal });
 				session()?.addEventListener?.(
@@ -363,7 +421,8 @@ class Transport {
 		this.#pending = pending;
 		const signal = pending.signal;
 		try {
-			const guard = first && !visible();
+			const foreground = visible();
+			const guard = first && !foreground;
 			if (guard) diag("audio.request-start");
 			const token =
 				guard && shared
@@ -387,16 +446,38 @@ class Transport {
 				},
 				{ once: true, signal },
 			);
-			if (!element.src) {
-				const url = this.#frame?.open(track.items.current, track.stream.signal, element, () =>
-					this.#fail(track, "stream"),
-				);
-				if (!url) throw Error();
-				this.#listen(track, element, url);
-				element.src = url;
-				if (track.position > 0) element.currentTime = track.position;
-			}
-			const promise = element.play();
+			const opening = new AbortController();
+			const abort = () => opening.abort();
+			const start = (url?: string) => {
+				signal.removeEventListener("abort", abort);
+				if (
+					this.#pending !== pending ||
+					!this.#live() ||
+					track.stream.signal.aborted ||
+					this.#track !== track ||
+					interrupted(shared?.context) ||
+					(shared && shared.context.state !== "running") ||
+					(foreground && !visible())
+				)
+					throw Error();
+				if (url) {
+					this.#listen(track, element, url);
+					element.src = url;
+					if (track.position > 0) element.currentTime = track.position;
+				}
+				return element.play();
+			};
+			signal.addEventListener("abort", abort, { once: true });
+			const open = element.src
+				? undefined
+				: this.#top?.open(
+						track.items.current,
+						AbortSignal.any([track.stream.signal, opening.signal]),
+						element,
+						() => this.#fail(track, "stream"),
+					);
+			if (!element.src && !open) throw Error();
+			const promise = !open || typeof open === "string" ? start(open) : open.then(start);
 			this.#phase(track, "loading");
 			void promise.then(
 				() => {
@@ -480,11 +561,11 @@ class Transport {
 	}
 	prepare() {
 		if (!this.#live() || !this.#ready || this.#output || this.#lease || !activeGesture()) return;
-		const element = this.#frame?.createAudio();
+		const element = this.#top?.createAudio();
 		if (element) this.#output = { element };
 	}
 	#select(items: Selection, position: number, play: boolean, first: boolean) {
-		if (!this.#ready || !this.#frame || !Number.isFinite(position) || position < 0 || !valid(items.current))
+		if (!this.#ready || !this.#top || !Number.isFinite(position) || position < 0 || !valid(items.current))
 			return false;
 		this.prepare();
 		if (!this.#output) return false;
@@ -492,7 +573,7 @@ class Transport {
 		if (play && (interrupted(shared?.context) || (shared && shared.context.state !== "running"))) return false;
 		if (first && !visible() && !shared) return false;
 		const takeover = !play && !!this.#track && this.#controls.owns(this.#track.key);
-		this.#stop();
+		this.#stop(items);
 		const track: Track = { key: {}, items, stream: new AbortController(), position, duration: 0, phase: "paused" };
 		this.#track = track;
 		if (play) return this.#play(track, first);
@@ -513,7 +594,7 @@ class Transport {
 			this.#live() &&
 			!track.stream.signal.aborted
 		) {
-			this.#return = { track, session: session(), mode: session()?.type };
+			this.#return = { track, session: session(), mode: session()?.type, timely: liveStart() };
 			diag("audio.driver.wait-running");
 			return;
 		}
@@ -531,7 +612,9 @@ class Transport {
 				const old = this.#policy;
 				this.#policy = { ...command };
 				if (!command.lock) this.#return = undefined;
-				if (old.shared && !command.shared && this.#lease) this.#release();
+				if (!!command.ranges !== !!old.ranges) {
+					this.#release();
+				} else if (old.shared && !command.shared && this.#lease) this.#release();
 				if (command.quiet !== old.quiet || command.duck !== old.duck) this.#level();
 				if (command.lock !== old.lock || command.quiet !== old.quiet || command.duck !== old.duck) this.#emit();
 				return true;
@@ -539,9 +622,12 @@ class Transport {
 			case "queue":
 				if (!track || track.items.current.id !== command.selection.current.id) return false;
 				track.items = command.selection;
+				this.#top?.queue?.select(command.selection);
 				return true;
 			case "stop":
-				this.#stop();
+				if (this.#lease && !this.#voice) this.#release();
+				else this.#stop();
+
 				diag("audio.driver.idle");
 				this.#emit();
 				return true;
@@ -549,8 +635,10 @@ class Transport {
 				return this.#pause("paused");
 			case "next":
 			case "previous":
+				this.#return = undefined;
 				return this.#move(command.type);
 			case "seek": {
+				this.#return = undefined;
 				const el = this.#output?.element;
 				if (
 					!track ||

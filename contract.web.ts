@@ -1,5 +1,6 @@
 import type { ProviderDevices } from "./device-contract.ts";
 import type { DriverPort } from "./driver-contract.ts";
+import type { DuplexDriver } from "./duplex/index.ts";
 import type { PlaybackClient } from "./mixer.web.ts";
 import { audio } from "./plugin.ts";
 export type OutputLoss = "timeout" | "interrupted" | "drift" | "closed" | "ended" | "blocked";
@@ -70,7 +71,8 @@ export interface OutputLease {
 }
 export interface Participant {
 	readonly devices?: ProviderDevices;
-	begin(): OutputLease | undefined;
+	openDuplex(signal: AbortSignal): DuplexDriver;
+	preview(signal: AbortSignal, source: Promise<ArrayBuffer>): Promise<void>;
 }
 export interface ProviderPort {
 	provider(key: object): Participant | undefined;

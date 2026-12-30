@@ -174,3 +174,31 @@ test("lazy size, slicing borrowed backing buffers and late cancellation", async 
 	assert.equal(bytes.length, 5);
 	await assert.rejects(budget.read(0, 1, ctl.signal));
 });
+
+test("each partial response completes before a stalled prefetch can spend the seek credit", async (t) => {
+	const size = page * 10 + 13;
+	const { fetch, pulls } = source(t, { size });
+	const full = await fetch();
+	assert.equal(full.status, 200);
+	assert.equal(full.headers.get("Content-Length"), String(size));
+	await full.body.cancel();
+	for (const [start, stop] of [
+		[0, page * 4],
+		[page * 4, page * 8],
+		[page * 8, size],
+	]) {
+		const r = await fetch({ range: `bytes=${start}-` });
+		assert.equal(r.status, 206);
+		assert.equal(r.headers.get("Content-Range"), `bytes ${start}-${stop - 1}/${size}`);
+		assert.equal(r.headers.get("Content-Length"), String(stop - start));
+		const bytes = await r.arrayBuffer();
+		assert.equal(bytes.byteLength, stop - start);
+	}
+	assert.deepEqual(
+		pulls,
+		Array.from({ length: 11 }, (_, i) => [i * page, Math.min(page, size - i * page)]),
+	);
+	const bounded = await fetch({ range: `bytes=512-${size - 1}` });
+	assert.equal(bounded.headers.get("Content-Range"), `bytes 512-${512 + page * 4 - 1}/${size}`);
+	await bounded.body.cancel();
+});

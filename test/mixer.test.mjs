@@ -89,24 +89,78 @@ function setup(t) {
 }
 const make = (l) => l.source([new Float32Array(4096)], 48000);
 
-test("approved PCM binding remains revocable independently of the output provider", (t) => {
+test("PCM binding expires separately from the sole speech and microphone context", async (t) => {
 	const s = setup(t),
 		from = {},
 		to = {},
 		grant = new AbortController();
 	const pair = route(from, to, () => true);
 	const port = pair.provider.provider(from);
-	assert(!port.begin());
+	const life = new AbortController();
+	const duplex = port.openDuplex(life.signal);
+	assert.throws(() => port.openDuplex(new AbortController().signal), { name: "InvalidStateError" });
 	const signal = pair.client.pcm(to, s.a, grant.signal);
 	assert(signal && !signal.aborted);
-	const attempt = port.begin();
-	attempt.attach(s.context);
+	const track = Object.assign(new EventTarget(), {
+		readyState: "live",
+		enabled: true,
+		stop() {
+			this.readyState = "ended";
+		},
+		async applyConstraints() {},
+	});
+	const tracks = () => [track];
+	s.nav.mediaDevices = Object.assign(new EventTarget(), {
+		async enumerateDevices() {
+			return [];
+		},
+		async getUserMedia() {
+			return { getTracks: tracks, getAudioTracks: tracks };
+		},
+	});
+	let opens = 0,
+		closes = 0;
+	const node = () => ({ connect() {}, disconnect() {} });
+	Object.assign(s.context, {
+		createMediaStreamSource: node,
+		createScriptProcessor: node,
+		async close() {
+			closes++;
+		},
+	});
+	Object.assign(globalThis, {
+		AudioContext: class extends EventTarget {
+			constructor() {
+				super();
+				opens++;
+				Object.assign(this, s.context);
+			}
+		},
+		addEventListener: window.addEventListener.bind(window),
+		removeEventListener: window.removeEventListener.bind(window),
+	});
+	t.after(() => {
+		delete globalThis.AudioContext;
+		delete globalThis.addEventListener;
+		delete globalThis.removeEventListener;
+	});
+	duplex.prepare(true);
+	await duplex.start({
+		emit() {},
+		trace: () => () => {},
+		transport: () => ({ online: true, owner: true, awaiting: false }),
+	});
 	const lane = make(s.a.leases[0]);
 	assert(lane.active);
+	assert.equal(opens, 1);
 	grant.abort();
-	assert(signal.aborted && !lane.active && !port.begin());
+	assert(signal.aborted && !lane.active && !duplex.signal.aborted);
 	assert.equal(s.a.ends.length, 1);
+	assert.equal(closes, 0);
 	pair.close();
+	assert(duplex.signal.aborted);
+	assert.equal(track.readyState, "ended");
+	assert.equal(closes, 1);
 });
 
 test("opaque isolated leases, one-shot scheduled starts, ordered gain, stale cut and natural completion", (t) => {

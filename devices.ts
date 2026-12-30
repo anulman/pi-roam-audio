@@ -12,8 +12,9 @@ import type {
 } from "./device-contract.ts";
 
 type Target = {
-	element: HTMLAudioElement & { webkitShowPlaybackTargetPicker?(): void };
+	element?: HTMLAudioElement & { webkitShowPlaybackTargetPicker?(): void };
 	shared: boolean;
+	context?: AudioContext;
 	key: object;
 	current: () => boolean;
 };
@@ -37,8 +38,9 @@ function errorStatus(error: unknown): DeviceStatus {
 	}
 }
 function view(target?: Target) {
-	if (!target || target.shared || !target.current()) return;
+	if (!target || !target.current() || (target.shared && target.context?.state !== "running")) return;
 	const element = target.element;
+	if (!element) return target.context ? window : undefined;
 	try {
 		const owner = element.ownerDocument,
 			win = owner.defaultView;
@@ -54,6 +56,20 @@ function view(target?: Target) {
 	} catch {
 		return;
 	}
+}
+function sessionRoute(target: Target) {
+	if (!target.shared) return true;
+	if (target.element?.ownerDocument !== document) return false;
+	return (
+		/iPhone|iPad|iPod/.test(navigator.userAgent) ||
+		(navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1)
+	);
+}
+function sink(target: Target) {
+	const context = target.context as (AudioContext & { setSinkId?(id: string): Promise<void> }) | undefined;
+	if (target.shared && context && typeof context.setSinkId === "function") return context.setSinkId.bind(context);
+	if (sessionRoute(target) && typeof target.element?.setSinkId === "function")
+		return target.element.setSinkId.bind(target.element);
 }
 function trusted(event: Event) {
 	return (
@@ -78,8 +94,10 @@ export class DeviceHub extends EventTarget implements DevicePort {
 	#voices = new Set<Voice>();
 	#offer?: Offer;
 	#target?: Target;
-	#requested?: { element: HTMLAudioElement; id: string };
-	#childIds = new Set<string>();
+	#duplex?: Target;
+	#player?: Target;
+	#requested?: { element?: HTMLAudioElement; id: string };
+	#destinationIds = new Set<string>();
 	#watch?: AbortController;
 	#enabled = false;
 	#busy = false;
@@ -99,7 +117,7 @@ export class DeviceHub extends EventTarget implements DevicePort {
 			this.#entries = [];
 			this.#status = this.#status === "idle" ? "idle" : "stale";
 			this.#requested = undefined;
-			this.#childIds.clear();
+			this.#destinationIds.clear();
 			this.#generation++;
 			update();
 			this.#emit();
@@ -116,11 +134,11 @@ export class DeviceHub extends EventTarget implements DevicePort {
 		this.#watch = undefined;
 		this.#generation++;
 		this.#voices.clear();
-		this.#target = undefined;
+		this.#target = this.#duplex = this.#player = undefined;
 		this.#requested = undefined;
 		this.#offer = undefined;
 		this.#entries = [];
-		this.#childIds.clear();
+		this.#destinationIds.clear();
 		this.#status = "idle";
 		this.#emit();
 	}
@@ -137,8 +155,8 @@ export class DeviceHub extends EventTarget implements DevicePort {
 		const canSelectOutput = !!(
 			active &&
 			target &&
-			typeof target.element.setSinkId === "function" &&
-			this.#entries.some((item) => item.kind === "output" && this.#childIds.has(item.id))
+			sink(target) &&
+			this.#entries.some((item) => item.kind === "output" && this.#destinationIds.has(item.id))
 		);
 		const voice = adapter?.phase() ?? "unavailable";
 		const canSelectInput = voice === "stopped" && !!adapter?.canSelect();
@@ -148,7 +166,7 @@ export class DeviceHub extends EventTarget implements DevicePort {
 				kind,
 				label,
 				handle,
-				selectable: kind === "input" ? canSelectInput : canSelectOutput && this.#childIds.has(id),
+				selectable: kind === "input" ? canSelectInput : canSelectOutput && this.#destinationIds.has(id),
 				active: kind === "input" && record?.captured === id,
 				requested:
 					kind === "input"
@@ -164,6 +182,8 @@ export class DeviceHub extends EventTarget implements DevicePort {
 			canPick: !!(
 				active &&
 				target &&
+				sessionRoute(target) &&
+				target.element &&
 				!target.element.disableRemotePlayback &&
 				typeof target.element.webkitShowPlaybackTargetPicker === "function"
 			),
@@ -180,9 +200,10 @@ export class DeviceHub extends EventTarget implements DevicePort {
 		const previous = this.#entries;
 		this.#status = "loading";
 		this.#entries = [];
-		this.#childIds.clear();
+		this.#destinationIds.clear();
 		this.#emit();
-		const win = view(this.#target);
+		const target = this.#target;
+		const win = target?.shared ? window : view(target);
 		try {
 			if (!navigator.mediaDevices?.enumerateDevices) {
 				this.#entries = [];
@@ -200,8 +221,9 @@ export class DeviceHub extends EventTarget implements DevicePort {
 				this.#entries = [];
 				return this.#status;
 			}
-			if (view(this.#target) === win)
-				for (const row of outputs) if (row.kind === "audiooutput" && row.deviceId) this.#childIds.add(row.deviceId);
+			if (target === this.#target && view(target))
+				for (const row of outputs)
+					if (row.kind === "audiooutput" && row.deviceId) this.#destinationIds.add(row.deviceId);
 			const entries: Entry[] = [];
 			let hidden = false;
 			for (const row of rows) {
@@ -255,7 +277,7 @@ export class DeviceHub extends EventTarget implements DevicePort {
 			(action === "start-voice" && (!voice || !state.canStartVoice)) ||
 			(action === "play" && !play) ||
 			(action === "picker" && !state.canPick) ||
-			(action === "output" && (!row || !state.canSelectOutput || !this.#childIds.has(row.id)))
+			(action === "output" && (!row || !state.canSelectOutput || !this.#destinationIds.has(row.id)))
 		)
 			return;
 		const life = this.#watch;
@@ -282,15 +304,17 @@ export class DeviceHub extends EventTarget implements DevicePort {
 				}
 				if (!target || target !== this.#target || !view(target)) return "stale";
 				const { element } = target;
-				if (action === "picker" && element.webkitShowPlaybackTargetPicker && !element.disableRemotePlayback) {
+				if (action === "picker" && element?.webkitShowPlaybackTargetPicker && !element.disableRemotePlayback) {
 					element.webkitShowPlaybackTargetPicker();
 					return "requested";
 				}
-				if (action === "output" && row && this.#childIds.has(row.id)) {
+				if (action === "output" && row && this.#destinationIds.has(row.id)) {
 					if (this.#busy) return "busy";
 					this.#busy = true;
 					try {
-						await element.setSinkId(row.id);
+						const select = sink(target);
+						if (!select) return "unsupported";
+						await select(row.id);
 						if (
 							this.#target !== target ||
 							!view(target) ||
@@ -316,11 +340,28 @@ export class DeviceHub extends EventTarget implements DevicePort {
 	activate(action: DeviceAction, event: Event, handle?: string, scope?: DeviceScope) {
 		return this.#action(action, scope, handle)?.(event) ?? Promise.resolve<DeviceStatus>("unavailable");
 	}
+	duplex(context: AudioContext, signal: AbortSignal, current: () => boolean) {
+		if (signal.aborted || !current()) return;
+		const target = { key: signal, shared: true, context, current: () => !signal.aborted && current() };
+		const update = () => {
+			this.#duplex = target.current() && context.state === "running" ? target : undefined;
+			this.#select();
+		};
+		context.addEventListener("statechange", update, { signal });
+		signal.addEventListener("abort", update, { once: true });
+		update();
+	}
 	renderer(target?: Target) {
-		if (this.#target?.key === target?.key) return;
-		if (this.#target?.element !== target?.element) this.#requested = undefined;
+		this.#player = target;
+		this.#select();
+	}
+	#select() {
+		const target = this.#player ?? this.#duplex;
+		if (this.#target?.key === target?.key && this.#target?.context === target?.context) return;
+		if (this.#target?.element !== target?.element || this.#target?.context !== target?.context)
+			this.#requested = undefined;
 		this.#target = target;
-		this.#childIds.clear();
+		this.#destinationIds.clear();
 		this.#emit();
 		if (target && this.#status !== "idle" && visible()) void this.refresh();
 	}

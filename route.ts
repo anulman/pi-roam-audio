@@ -2,8 +2,10 @@ import type { AudioClient, ClientPort, Participant, ProviderPort } from "./contr
 import { createCoordinator } from "./coordinator.ts";
 import type { DeviceHub } from "./devices.ts";
 import { createDriver } from "./driver.ts";
+import { createDuplex, preview } from "./duplex/index.ts";
 import type { PlaybackClient } from "./mixer.web.ts";
 import { createPlaybackParticipants } from "./participants.ts";
+import { AudioMix, voiceSystem } from "./system.ts";
 
 export function route(providerKey: object, clientKey: object, current: () => boolean, devices?: DeviceHub) {
 	const life = new AbortController();
@@ -33,15 +35,44 @@ export function route(providerKey: object, clientKey: object, current: () => boo
 		permission.addEventListener("abort", disconnect, { once: true, signal: binding.signal });
 		return binding.signal;
 	}
+	const mix = new AudioMix();
+	let active: AbortSignal | undefined;
+	function begin() {
+		if (!live() || !binding) return;
+		if (driver) return driver.begin();
+		if (decoded) return files.begin();
+		const attempt = frames.begin();
+		if (attempt) return { ...attempt, beforeResume: () => true };
+	}
 	const participant: Participant = {
 		...(devices ? { devices: devices.provider(life.signal, live) } : {}),
-		begin() {
-			if (!live() || !binding) return;
-			if (driver) return driver.begin();
-			if (decoded) return files.begin();
-			const attempt = frames.begin();
-			if (attempt) return { ...attempt, beforeResume: () => true };
-			return;
+		async preview(owner, source) {
+			if (!live() || !(owner instanceof AbortSignal) || owner.aborted)
+				throw new DOMException("Preview unavailable", "InvalidStateError");
+			const scope = new AbortController();
+			const signal = AbortSignal.any([life.signal, owner, scope.signal]);
+			try {
+				return await preview(
+					signal,
+					voiceSystem(signal, live, mix, () => undefined),
+					source,
+				);
+			} finally {
+				scope.abort();
+			}
+		},
+		openDuplex(owner) {
+			if (!live() || !(owner instanceof AbortSignal) || owner.aborted || (active && !active.aborted))
+				throw new DOMException("Voice unavailable", "InvalidStateError");
+			const scope = new AbortController();
+			const signal = AbortSignal.any([life.signal, owner, scope.signal]);
+			active = signal;
+			try {
+				return createDuplex(signal, voiceSystem(signal, live, mix, begin, devices));
+			} catch (error) {
+				scope.abort();
+				throw error;
+			}
 		},
 	};
 	const provider: ProviderPort = { provider: (key) => (key === providerKey && live() ? participant : undefined) };
@@ -49,7 +80,7 @@ export function route(providerKey: object, clientKey: object, current: () => boo
 		driver(key, permission) {
 			const signal = bind(key, permission);
 			if (!signal) return;
-			driver = createDriver(signal, live, undefined, devices);
+			driver = createDriver(signal, live, mix, devices);
 			return driver.client;
 		},
 		client: (key, receiver, permission) => bind(key, permission, receiver),

@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.10.0]
+
+Move authorized Voice capture, playback, session policy and headset actions into Audio. Voice can join music already playing. Play local files, bounded server Blobs and authenticated FLAC in the main window without a plugin worker. Authenticated streaming requires MediaSource or ManagedMediaSource and currently supports FLAC only. On WebKit, Audio applies speech gain before appending samples. Managed playback disables AirPlay without an alternative source.
+
 ## [0.9.0]
 
 Add browser-local device discovery and chat controls. Prepare a direct player without starting capture, stage a microphone before Voice starts, and request a destination on a compatible playing element. Keep authenticated range streaming in its existing isolated scope.
