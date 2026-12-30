@@ -33,6 +33,7 @@ test("state changes report their event source without interpreting an absent ses
 	f.action("togglemicrophone", { isActivating: true });
 	f.tap.muted = false;
 	f.tap.dispatchEvent(new Event("unmute"));
-	assert.equal(f.codes.at(-1), "voice.track.unmute");
-	assert(!f.duplex.inputRequested);
+	assert.deepEqual(f.codes.slice(-3), ["voice.track.unmute", "voice.track-ready", "voice.admit.joining"]);
+	assert(f.duplex.inputRequested && f.duplex.muted);
+	assert(!f.events.includes("input"));
 });
