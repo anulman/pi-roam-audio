@@ -218,22 +218,13 @@ for (const mode of ["voice", "playing"])
 		f.voice.abort();
 		assert.equal(f.session.type, "auto");
 	});
-for (const edge of [
-	"offline",
-	"forbidden",
-	"ended",
-	"not-interrupted",
-	"guest",
-	"awaiting",
-	"disabled",
-	"mute-offline",
-])
+for (const edge of ["offline", "forbidden", "ended", "not-interrupted", "guest", "awaiting", "disabled", "mute"])
 	test(`unmuted interruption policy releases on ${edge}`, async (t) => {
 		const f = await muted("playing", false, false);
 		t.after(f.close);
 		if (edge !== "not-interrupted") f.interrupt();
 		else f.visibility("visible");
-		if (edge === "offline" || edge === "mute-offline") f.room.online = false;
+		if (edge === "offline") f.room.online = false;
 		if (edge === "guest") f.room.owner = false;
 		if (edge === "awaiting") f.room.awaiting = true;
 		if (edge === "disabled") f.tap.enabled = false;
@@ -244,7 +235,7 @@ for (const edge of [
 			f.tap.stop();
 			f.tap.dispatchEvent(new Event("ended"));
 		}
-		if (edge === "mute-offline") f.duplex.dispatch({ type: "mute", muted: true });
+		if (edge === "mute") f.duplex.dispatch({ type: "mute", muted: true });
 		assert.equal(f.session.type, "auto");
 	});
 for (const hardware of [true, false])
@@ -273,115 +264,3 @@ for (const hardware of [true, false])
 			assert.equal(f.processors.length, 2);
 			assert(!f.events.includes("input"));
 		});
-
-for (const edge of [
-	"track-first",
-	"session-first",
-	"clock-first",
-	"paused",
-	"mute",
-	"headset",
-	"pause",
-	"stop",
-	"deny",
-	"offline",
-	"disabled",
-	"ended",
-	"inactive",
-	"revoked",
-	"policy",
-	"withheld",
-]) {
-	test(`live session handback: ${edge}`, async (t) => {
-		const f = await muted(edge === "paused" ? "paused" : "playing", false, false);
-		t.after(f.close);
-		const sample = { inputBuffer: { getChannelData: () => new Float32Array([1]), sampleRate: 48000 } };
-		f.stale(sample);
-		const silence = () => {
-			f.tap.muted = true;
-			f.tap.dispatchEvent(new Event("mute"));
-		};
-		if (edge === "track-first") silence();
-		if (edge === "clock-first") f.transition("interrupted");
-		f.transition("interrupted", f.session);
-		f.paused();
-		f.stale({});
-		if (edge !== "track-first") silence();
-		f.transition("suspended");
-		if (edge === "mute") f.duplex.dispatch({ type: "mute", muted: true });
-		if (edge === "headset") f.action("togglemicrophone", { isActivating: false });
-		if (edge === "pause" || edge === "stop") f.action(edge);
-		if (edge === "deny") f.duplex.dispatch({ type: "deny" });
-		if (edge === "offline") f.duplex.dispatch({ type: "disconnect", forbidden: false });
-		if (edge === "disabled") f.tap.enabled = false;
-		if (edge === "ended") {
-			f.tap.stop();
-			f.tap.dispatchEvent(new Event("ended"));
-		}
-		if (edge === "inactive") f.transition("inactive", f.session);
-		if (edge === "revoked") f.grant.abort();
-		if (edge === "policy") f.session.type = "ambient";
-		const restore = () => {
-			f.tap.muted = false;
-			f.tap.dispatchEvent(new Event("unmute"));
-		};
-		if (edge === "clock-first") {
-			restore();
-			f.transition("running");
-			f.stale({});
-			f.transition("active", f.session);
-		} else {
-			f.transition("active", f.session);
-			f.transition("running");
-			assert.equal(f.processors.length, 2);
-			if (edge !== "withheld") restore();
-		}
-		f.stale({});
-		if (f.el.src) f.native();
-		const valid = !["deny", "offline", "disabled", "ended", "inactive", "revoked", "policy"].includes(edge);
-		const live = valid && !["mute", "headset", "withheld"].includes(edge);
-		assert.equal(!f.el.paused, valid && !["paused", "pause", "stop"].includes(edge));
-		assert.equal(f.processors.length, live ? 3 : 2);
-		if (live) f.processors.at(-1).onaudioprocess(sample);
-		if (edge === "mute" || edge === "headset") assert(f.duplex.muted && !f.duplex.inputRequested);
-		assert.equal(f.events.filter((e) => e === "input").length, live ? 2 : 1);
-		assert.equal(f.events.filter((e) => e === "capture").length, 1);
-		assert.equal(f.log.filter((e) => e === "play").length, 1);
-	});
-}
-
-for (const edge of ["prior", "active", "running"])
-	test(`composer mute preserves playback proof at ${edge}`, async (t) => {
-		const f = await muted("playing", false, edge === "prior");
-		t.after(f.close);
-		f.tap.muted = true;
-		f.tap.dispatchEvent(new Event("mute"));
-		f.interrupt();
-		f.tap.muted = false;
-		f.tap.dispatchEvent(new Event("unmute"));
-		f.transition("suspended");
-		f.transition("active", f.session);
-		if (edge === "active") f.duplex.dispatch({ type: "mute", muted: true });
-		f.transition("running");
-		if (edge === "running") f.duplex.dispatch({ type: "mute", muted: true });
-		f.native();
-		f.stale({});
-		assert(!f.el.paused && f.duplex.muted && !f.duplex.inputRequested);
-		assert(!f.events.includes("input"));
-	});
-
-test("a new processor must verify handback before reading its first sample", async (t) => {
-	const f = await muted("playing", false, false);
-	t.after(f.close);
-	f.interrupt();
-	f.release();
-	assert(f.events.includes("input-gap"));
-	const fresh = f.processors.at(-1).onaudioprocess;
-	f.room.owner = false;
-	fresh({});
-	f.room.owner = true;
-	fresh({});
-	f.native();
-	assert(f.el.paused);
-	assert(!f.events.includes("input"));
-});

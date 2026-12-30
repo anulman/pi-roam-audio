@@ -15,7 +15,7 @@ import { Top } from "./top.ts";
 type VoiceLease = {
 	lease: AbortController;
 	muted?: () => AbortSignal | undefined;
-	sessionOwner?: (interrupted: boolean) => object | undefined;
+	mutedSession?: () => object | undefined;
 };
 type Policy = Extract<DriverCommand, { type: "configure" }>;
 type Output = {
@@ -132,7 +132,7 @@ class Transport {
 	#held = false;
 	quarantine(held: boolean) {
 		const output = this.#output;
-		if (!output?.shared || !this.#voice?.sessionOwner?.(false) || this.#pending || this.#track?.restoring) return false;
+		if (!output?.shared || !this.#voice?.mutedSession?.() || this.#pending || this.#track?.restoring) return false;
 		this.#held = held;
 		this.#top?.queue?.quarantine(held);
 		if (held) {
@@ -317,17 +317,16 @@ class Transport {
 		if (retained) {
 			return {
 				cancel: detach,
-				holding: () => this.#voice === voice && !!this.#continuation,
 				attached: () => (this.#voice === voice ? voice.lease.signal : undefined),
 				beforeResume: (explicit) =>
 					!interrupted(retained.context) && (explicit ? visible() : retained.context.state === "running"),
-				attach: (context, proof, sessionOwner) => {
+				attach: (context, proof, mutedSession) => {
 					if (context !== retained.context || !this.#live() || !visible() || this.#voice !== voice)
 						return detach();
 					this.#level();
 					this.#emit();
 					voice.muted = proof;
-					voice.sessionOwner = sessionOwner;
+					voice.mutedSession = mutedSession;
 				},
 			};
 		}
@@ -401,7 +400,7 @@ class Transport {
 							: "audio.lease.suspended",
 			);
 			if (!this.#live() || context.state === "closed") return cancel();
-			const proof = this.#voice?.sessionOwner?.(hard);
+			const proof = this.#voice?.mutedSession?.();
 			if (interruptedOwner && (interruptedOwner !== proof || session()?.state === "inactive")) {
 				diag("audio.handoff.lost");
 				return cancel();
@@ -484,18 +483,17 @@ class Transport {
 		);
 		return {
 			cancel: detach,
-			holding: () => this.#voice === voice && !!this.#continuation,
 			attached: () => (context && this.#voice === voice ? voice.lease.signal : undefined),
 			beforeResume: (explicit) =>
 				!context ||
 				signal.aborted ||
 				(!interrupted(context) && (explicit ? visible() : context.state === "running")),
-			attach: (ctx, proof, sessionOwner) => {
+			attach: (ctx, proof, mutedSession) => {
 				if (signal.aborted || context) return;
 				if (!visible() || !this.#live()) return detach();
 				context = ctx;
 				voice.muted = proof;
-				voice.sessionOwner = sessionOwner;
+				voice.mutedSession = mutedSession;
 
 				context.addEventListener("statechange", state, { signal });
 				session()?.addEventListener?.(
@@ -675,7 +673,7 @@ class Transport {
 			this.#track === track &&
 			this.#live() &&
 			!track.stream.signal.aborted &&
-			this.#voice?.sessionOwner?.(false) === held.proof &&
+			this.#voice?.mutedSession?.() === held.proof &&
 			this.#controls.owns(track.key) &&
 			session()?.state === "active" &&
 			context?.state === "running" &&

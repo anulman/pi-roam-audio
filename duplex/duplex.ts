@@ -5,10 +5,10 @@ function audioSession(): Session | undefined {
 	return (navigator as Navigator & { audioSession?: Session }).audioSession;
 }
 
-export function ownsDuplex(release: () => void) {
+export function interruptedDuplex(release: () => void) {
 	try {
 		const session = audioSession();
-		return session?.type === "play-and-record" && owners.get(session) === release;
+		return session?.state === "interrupted" && session.type === "play-and-record" && owners.get(session) === release;
 	} catch {
 		return false;
 	}
@@ -217,7 +217,7 @@ export function keepDuplex(
 					track.enabled &&
 					(headset
 						? !("state" in session)
-						: !!lease && (session.state === "active" || session.state === "interrupted"))
+						: !!lease && ((session.state === "active" && !track.muted) || session.state === "interrupted"))
 				);
 			} catch {
 				return false;

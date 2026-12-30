@@ -12,10 +12,9 @@ export interface VoiceSystem {
 	attach(
 		context: AudioContext,
 		mutedPlayback?: () => AbortSignal | undefined,
-		sessionOwner?: (interrupted: boolean) => object | undefined,
+		mutedSession?: () => object | undefined,
 	): void;
 	attached(): AbortSignal | undefined;
-	holding(): boolean;
 	beforeResume(explicit: boolean): boolean;
 }
 
@@ -105,13 +104,12 @@ export function voiceSystem(
 			if (context.state !== "running") await context.resume();
 		},
 		close,
-		attach(context, mutedPlayback, sessionOwner) {
+		attach(context, mutedPlayback, mutedSession) {
 			check(context);
-			lease?.attach(context, mutedPlayback, sessionOwner);
+			lease?.attach(context, mutedPlayback, mutedSession);
 			devices?.duplex(context, signal, current);
 		},
 		attached: () => lease?.attached?.(),
-		holding: () => lease?.holding?.() ?? false,
 		beforeResume: (explicit) => !signal.aborted && current() && (lease?.beforeResume(explicit) ?? true),
 	};
 }
