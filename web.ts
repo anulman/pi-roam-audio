@@ -14,6 +14,7 @@ import { inspect } from "./debug-web.ts";
 import { installDeviceChat } from "./device-chat.web.tsx";
 import { DeviceHub } from "./devices.ts";
 import { compatible, optionalProvider, repository, standalone } from "./distribution.ts";
+import { installRestore } from "./restore.web.tsx";
 import { registerRoutes } from "./routes.ts";
 import { Sources } from "./sources.ts";
 
@@ -21,6 +22,7 @@ export default defineFacet((host, self) => {
 	inspect(host, self);
 	const devices = new DeviceHub();
 	installDeviceChat(self, devices);
+	installRestore(host, self, devices);
 	const routes = registerRoutes(host, devices);
 	let deviceOwner: { person: string } | undefined;
 	let selection:

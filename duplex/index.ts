@@ -182,7 +182,6 @@ class Duplex implements DuplexDriver {
 	#micAudioContext: AudioContext | undefined;
 	#micSource: MediaStreamAudioSourceNode | undefined;
 	#micProcessor: ScriptProcessorNode | undefined;
-	/** The microphone is muted (each start begins unmuted). */
 	#muted = false;
 	#deviceMuted = false;
 	#continuity?: (holding?: boolean) => boolean;
@@ -568,11 +567,12 @@ class Duplex implements DuplexDriver {
 		});
 		return this.#probe;
 	}
-	async start(client: DuplexClient, inputId?: string) {
+	async start(client: DuplexClient, inputId?: string, muted = false) {
 		this.signal.throwIfAborted();
 		if (this.#running || document.hidden) throw new DOMException("Inactive", "InvalidStateError");
 		this.#client = client;
 		this.#inputId = inputId || undefined;
+		this.#muted = muted;
 		this.#running = true;
 		if (this.#probe) {
 			await this.#probe;

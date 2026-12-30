@@ -1,0 +1,101 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { choose, matches, save, take } from "../restore.ts";
+import { scope, setup } from "./devices-fixture.mjs";
+
+test("consume a reload snapshot only once, never on ordinary navigation", (t) => {
+	const map = new Map();
+	const nav = t.mock.method(performance, "getEntriesByType", () => [{ type: "reload" }]);
+	Object.defineProperty(globalThis, "sessionStorage", {
+		value: {
+			setItem: (key, value) => map.set(key, value),
+			getItem: (key) => map.get(key),
+			removeItem: (key) => map.delete(key),
+		},
+		configurable: true,
+	});
+	const state = { ...scope, person: "alice", voice: "muted", music: { id: "bookmark", agent: true } };
+	save(state);
+	assert.deepEqual(take(), state);
+	assert.equal(take(), undefined);
+	save({ ...state, voice: true });
+	assert.equal(take(), undefined);
+	nav.mock.mockImplementation(() => [{ type: "navigate" }]);
+	save(state);
+	assert.equal(take(), undefined);
+	assert.equal(map.size, 0);
+});
+
+test("only the current stopped adapter and matching saved queue are offered; agent tracks still need a grant", () => {
+	const { hub, adapter, phase, calls, grant } = setup();
+	adapter.muted = () => true;
+	adapter.canStart = () => adapter.phase() === "stopped";
+	phase("active");
+	assert.equal(hub.checkpoint(scope).voice, "muted");
+	assert.equal(hub.checkpoint({ ...scope, conversation: "other" }), undefined);
+	const queue = {
+		playing: () => ({ id: "opaque", agent: true }),
+		ready: (id) => id === "opaque",
+		play: () => assert.fail(),
+		subscribe: () => () => {},
+	};
+	const port = hub.client(
+		grant.signal,
+		() => true,
+		() => {},
+	);
+	port.attachResume(queue, grant.signal);
+	const voice = hub.checkpoint(scope).voice;
+	const music = queue.playing();
+	assert.equal(hub.checkpoint(scope).music, undefined);
+	phase("stopped");
+	assert(!hub.resume(scope, voice, music).play);
+	port.attachPlayer(() => () => true, grant.signal, scope);
+	assert(!hub.checkpoint({ ...scope, conversation: "other" }));
+	assert(!hub.resume(scope, voice, { ...music, id: "stale" }).play);
+	const { start, play } = hub.resume(scope, voice, music);
+	assert(play);
+	assert.equal(start(new Event("click")), false);
+	assert.deepEqual(calls, []);
+	grant.abort();
+	assert.deepEqual(hub.resume(scope, voice, music), { start: undefined, play: undefined });
+});
+
+test("same owner wins regardless of composer order; no transfer to another person, chat or ambiguous manual player", () => {
+	const here = { ...scope, person: "alice" },
+		other = { ...here, conversation: "other" };
+	assert(!matches(here, { ...here, person: "bob" }));
+	assert(!matches(here, other));
+	const music = { agent: false, id: "local" };
+	for (const order of [
+		[here, other],
+		[other, here],
+	]) {
+		assert.deepEqual(
+			choose(order, (owner) => (owner === here ? { voice: "muted", music } : { music })),
+			{ ...here, voice: "muted", music },
+		);
+		assert.equal(
+			choose(order, () => ({ music })),
+			undefined,
+		);
+		assert.deepEqual(
+			choose(order, (owner) => (owner === here ? { music } : undefined)),
+			{ ...here, music },
+		);
+	}
+});
+
+test("active Voice in a background conversation outranks the foreground composer", () => {
+	const { hub, adapter, phase } = setup();
+	adapter.muted = () => true;
+	phase("active");
+	const other = { ...scope, session: "B" };
+	const signal = new AbortController().signal;
+	const second = hub.provider(signal, () => true);
+	second.attachVoice({ ...adapter, scope: other, phase: () => "stopped" }, signal);
+	assert.deepEqual(hub.activeVoice(), scope);
+	assert.equal(hub.checkpoint(other), undefined);
+	phase("stopped");
+	assert(!hub.activeVoice());
+});

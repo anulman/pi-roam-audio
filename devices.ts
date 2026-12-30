@@ -8,6 +8,7 @@ import type {
 	DeviceSnapshot,
 	DeviceStatus,
 	ProviderDevices,
+	QueueResume,
 	VoiceDevices,
 } from "./device-contract.ts";
 
@@ -95,6 +96,50 @@ export class DeviceHub extends EventTarget implements DevicePort {
 	#generation = 0;
 	#voices = new Set<Voice>();
 	#offer?: Offer;
+	#playerScope?: DeviceScope;
+	#queue?: QueueResume;
+	get queue() {
+		return this.#queue;
+	}
+	activeVoice() {
+		if (!this.#enabled) return;
+		const active = [...this.#voices].filter((v) => v.adapter.phase() === "active");
+		if (active.length === 1) return active[0].adapter.scope;
+	}
+	checkpoint(scope: DeviceScope) {
+		if (!this.#enabled) return;
+		const adapter = this.#voice(scope)?.adapter;
+		const voice =
+			adapter?.phase() === "active" && adapter.muted
+				? adapter.muted()
+					? ("muted" as const)
+					: ("open" as const)
+				: undefined;
+		const current = this.#queue?.playing();
+		const music = current?.agent && (!this.#playerScope || !same(scope, this.#playerScope)) ? undefined : current;
+		if (voice || music) return { voice, music };
+	}
+	resume(scope: DeviceScope, voice?: "muted" | "open", music?: { id: string; agent: boolean }) {
+		if (!this.#enabled) return {};
+		const record = this.#voice(scope);
+		const queue = this.#queue;
+		const start =
+			voice && record?.adapter.muted && record.adapter.canStart()
+				? (e: Event) =>
+						this.#enabled &&
+						trusted(e) &&
+						this.#voice(scope) === record &&
+						record.adapter.canStart() &&
+						record.adapter.start(e, voice === "muted")
+				: undefined;
+		const play =
+			music && queue?.ready(music.id)
+				? music.agent
+					? this.#offer?.(scope)
+					: (e: Event) => this.#enabled && trusted(e) && this.#queue === queue && queue.play(music.id)
+				: undefined;
+		return { start, play };
+	}
 	#target?: Target;
 	#duplex?: Target;
 	#player?: Target;
@@ -142,9 +187,12 @@ export class DeviceHub extends EventTarget implements DevicePort {
 		this.#emit();
 	}
 	reset() {
+		this.dispatchEvent(new Event("reset"));
 		this.#voices.clear();
 		this.#target = this.#duplex = this.#player = undefined;
+		this.#queue = undefined;
 		this.#offer = undefined;
+		this.#playerScope = undefined;
 		this.suspend();
 	}
 	#voice(scope?: DeviceScope) {
@@ -440,14 +488,31 @@ export class DeviceHub extends EventTarget implements DevicePort {
 				prepare();
 				return this.refresh();
 			},
-			attachPlayer: (offer: Offer, owner: AbortSignal) => {
+			attachResume: (adapter: QueueResume, owner: AbortSignal) => {
+				if (!current() || signal.aborted || owner.aborted || this.#queue) return;
+				this.#queue = adapter;
+				AbortSignal.any([signal, owner]).addEventListener(
+					"abort",
+					() => {
+						if (this.#queue === adapter) {
+							this.#queue = undefined;
+							this.#emit();
+						}
+					},
+					{ once: true },
+				);
+				this.#emit();
+			},
+			attachPlayer: (offer: Offer, owner: AbortSignal, scope?: DeviceScope) => {
 				if (!current() || signal.aborted || owner.aborted || this.#offer) return;
 				this.#offer = offer;
+				this.#playerScope = scope;
 				AbortSignal.any([signal, owner]).addEventListener(
 					"abort",
 					() => {
 						if (this.#offer === offer) {
 							this.#offer = undefined;
+							this.#playerScope = undefined;
 							this.#emit();
 						}
 					},

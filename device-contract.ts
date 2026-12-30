@@ -47,7 +47,8 @@ export interface VoiceDevices {
 	phase(): VoicePhase;
 	canStart(): boolean;
 	canSelect(): boolean;
-	start(event: Event): boolean;
+	muted?(): boolean;
+	start(event: Event, muted?: boolean): boolean;
 	select(deviceId: string, event: Event): boolean;
 }
 export interface ProviderDevices extends DevicePort {
@@ -55,7 +56,18 @@ export interface ProviderDevices extends DevicePort {
 	changed(scope: DeviceScope): void;
 	captured(scope: DeviceScope, deviceId?: string): void;
 }
+export type QueueResume = {
+	subscribe(fn: () => void): () => void;
+	playing(): { id: string; agent: boolean } | undefined;
+	ready(id: string): boolean;
+	play(id: string): boolean;
+};
 export interface ClientDevices extends DevicePort {
+	attachResume?(adapter: QueueResume, signal: AbortSignal): void;
 	prepare(event: Event): Promise<DeviceStatus>;
-	attachPlayer(offer: (scope: DeviceScope) => ((event: Event) => boolean) | undefined, signal: AbortSignal): void;
+	attachPlayer(
+		offer: (scope: DeviceScope) => ((event: Event) => boolean) | undefined,
+		signal: AbortSignal,
+		scope?: DeviceScope,
+	): void;
 }
