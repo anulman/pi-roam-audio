@@ -149,7 +149,7 @@ These are bounded observations, not a per-request log. Each new refill code appe
 
 ### Background Voice experiment
 
-Starting Voice with a foreground gesture can prepare the same player for a silent MP3 when the page goes into the background. The player loops one minute of digital zeroes while the current Voice room owns a live microphone and no song is loaded. No separate Music tap, queue change or network read is needed. If Music is present its saved shared-output Off disables this experiment, even without a library. With no Music client, Audio uses a Voice-only player.
+Starting Voice with a foreground gesture can prepare the same player for a silent MP3 when the page goes into the background. The player loops one minute of digital zeroes while the current Voice room owns a live microphone and no song is loaded. No separate Music tap, queue change or network read is needed. Matching Music builds prepare output automatically, even without a library. Previous shared-output Off choices no longer apply. With no Music client, Audio uses a Voice-only player.
 
 Returning to the page stops the MP3. Starting a song takes the player immediately. A paused song stays paused. Pause, Stop, playback denial and native interruption of the MP3 suppress automatic restart. The browser may still show its own playback indicator or change audio focus, even though the experiment adds no transport controls or metadata. Stop Voice to end the experiment. No sound is played to reclaim a lost audio session.
 
