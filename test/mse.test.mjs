@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { bindDiagnosticSink } from "../diagnostics.ts";
 import { Playlist, UnsupportedStream } from "../mse.ts";
 
 function manager(t) {
@@ -103,4 +104,18 @@ test("cancel a promoted but unfinished neighbor, then open with fresh bytes", as
 	await tick();
 	assert.equal(f.errors, 1);
 	second.abort();
+});
+
+test("early Managed Media Source demand is visible without opening or waking the pump", (t) => {
+	const f = manager(t);
+	const capture = new AbortController();
+	t.after(() => capture.abort());
+	const events = [];
+	bindDiagnosticSink((code) => events.push(code), capture.signal);
+	const stop = f.open();
+	f.source.dispatchEvent(new Event("startstreaming"));
+	stop.abort();
+	f.source.dispatchEvent(new Event("endstreaming"));
+	assert.deepEqual(events, ["audio.mms.startstreaming"]);
+	assert.deepEqual(f.stages, []);
 });

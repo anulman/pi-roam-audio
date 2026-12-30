@@ -1,6 +1,7 @@
 export const diagnosticCodes = Object.freeze([
 	"audio.wake.startstreaming",
-	"audio.wake.endstreaming",
+	"audio.mms.startstreaming",
+	"audio.mms.endstreaming",
 	"audio.wake.cue",
 	"audio.wake.timeupdate",
 	"audio.wake.waiting",

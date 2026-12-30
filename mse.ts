@@ -134,6 +134,8 @@ export class Playlist extends EventTarget {
 		const slot = this.#slots.get(file) ?? new Slot(file);
 		const life = AbortSignal.any([slot.live.signal, signal]);
 		const source = new type();
+		for (const event of ["startstreaming", "endstreaming"] as const)
+			source.addEventListener(event, () => trace(`audio.mms.${event}`), { signal: life });
 		const url = URL.createObjectURL(source);
 		const local = type === managed() && !audio.hasAttribute("disableremoteplayback");
 		if (local) audio.setAttribute("disableremoteplayback", "");
@@ -488,6 +490,5 @@ async function pump(
 		},
 		{ signal: life },
 	);
-	source.addEventListener("endstreaming", () => trace("audio.wake.endstreaming"), { signal: life });
 	wake();
 }

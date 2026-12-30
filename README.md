@@ -138,7 +138,7 @@ Collection is off by default. Ask the assistant to turn on debug mode, reproduce
 
 ### Reading a refill trace
 
-Safari does not call a file reader. The player's pump decides whether to append. `audio.wake.startstreaming` is a Managed Media Source hint; `endstreaming` is observed only. `cue`, `waiting`, `playing`, `timeupdate` and `seeked` are independent ways to wake the pump. `audio.pump.busy` means another run owns it; `queued` means the deferred wake is being serviced. A full, paused or ended pump need not issue a read.
+Safari does not call a file reader. The player's pump decides whether to append. `audio.mms.startstreaming` and `audio.mms.endstreaming` report native hints, even before the stream header is read. Only `audio.wake.startstreaming` means the pump listener received that start hint. End hints are observed only. `cue`, `waiting`, `playing`, `timeupdate` and `seeked` are independent ways to wake the pump. `audio.pump.busy` means another run owns it; `queued` means the deferred wake is being serviced. A full, paused or ended pump need not issue a read.
 
 After the initial fill, look for `audio.segment.need` → `ready` and `audio.append.request` → `done` (SourceBuffer updateend). `audio.decode.reuse` uses the current frame; `read` asks the decoded queue. Queue `pull` and `queued` can run ahead of demand. Compressed page `cache` hits need no new download. On a miss, `audio.read.current` is a direct active-track pull, `prefetch` a decoded lookahead pull for that track, and `warm` an adjacent track head. A warmed head may be promoted. `-ok` confirms the requested chunk was enqueued. Providers may use the optional fourth `read` argument to label their own diagnostic events. It carries no access rights.
 
