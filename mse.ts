@@ -1,3 +1,4 @@
+import { diag } from "./diagnostics.ts";
 import type { MediaFile, Selection } from "./driver-contract.ts";
 import { openFlac } from "./mse-flac.ts";
 import { type Chunk, raw } from "./mse-read.ts";
@@ -213,10 +214,38 @@ async function pump(
 	let discard = false;
 	let priming = false;
 	let cue: VTTCue | undefined;
+	let filled = false;
+	let entered = false;
+	let published = -1;
+	let consumed = 0;
+	let crossed: VTTCue | undefined;
+	const refill = () => {
+		if (!cue || cue === crossed || cue.track !== cueTrack || audio.seeking || audio.paused || seeking || discard)
+			return;
+		crossed = cue;
+		consumed = cue.startTime;
+		if (!entered) {
+			entered = true;
+			diag("audio.stream.cue");
+		}
+		wake();
+		const second = Math.floor(audio.currentTime);
+		if (!audio.seeking && !audio.paused && second !== published) {
+			published = second;
+			playlist.dispatchEvent(new Event("clock"));
+		}
+	};
 	const cueTrack = level ? (cues.get(audio) ?? audio.addTextTrack("metadata")) : undefined;
 	if (cueTrack) {
 		cueTrack.mode = "hidden";
 		cues.set(audio, cueTrack);
+		cueTrack.addEventListener(
+			"cuechange",
+			() => {
+				if (cue && cueTrack.activeCues?.[0] === cue) refill();
+			},
+			{ signal: life },
+		);
 		life.addEventListener(
 			"abort",
 			() => {
@@ -228,6 +257,11 @@ async function pump(
 	const run = async (signal: AbortSignal) => {
 		while (!signal.aborted) {
 			if (seeking || discard) {
+				filled = entered = false;
+				published = -1;
+				consumed = 0;
+				if (cueTrack && cue?.track === cueTrack) cueTrack.removeCue(cue);
+				cue = undefined;
 				priming = seeking;
 				seeking = false;
 				discard = false;
@@ -237,7 +271,7 @@ async function pump(
 				}
 			}
 			if (audio.paused && !priming && !audio.seeking) return;
-			const now = Math.max(0, Math.min(track.duration - 0.0001, audio.currentTime));
+			const now = Math.max(0, Math.min(track.duration - 0.0001, Math.max(consumed, audio.currentTime)));
 			const end = covering(buffer.buffered, now);
 			if (end >= track.duration - 0.00005) {
 				if (source.readyState === "open") source.endOfStream();
@@ -246,11 +280,22 @@ async function pump(
 			const policy = playlist.policy(now);
 			if (end - now >= (level ? policy.ahead : audio.paused ? 0.6 : 4)) {
 				priming = false;
+				if (!filled) {
+					filled = true;
+					diag("audio.stream.filled");
+				}
 				if (audio.paused) track.reset();
 				if (cueTrack && !audio.paused) {
+					if (cue && cue !== crossed && cue.startTime === end - policy.refill && cue.endTime === end) return;
 					if (cue?.track === cueTrack) cueTrack.removeCue(cue);
 					cue = new VTTCue(end - policy.refill, end, "");
-					cue.addEventListener("enter", wake, { once: true, signal: life });
+					cue.addEventListener(
+						"enter",
+						(event) => {
+							if (event.target === cue) refill();
+						},
+						{ once: true, signal: life },
+					);
 					cueTrack.addCue(cue);
 				}
 				return;

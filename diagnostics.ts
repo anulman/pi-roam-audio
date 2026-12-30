@@ -33,6 +33,15 @@ export const diagnosticCodes = Object.freeze([
 	"audio.stream.frames",
 	"audio.stream.append",
 	"audio.stream.submitted",
+	"audio.stream.filled",
+	"audio.stream.cue",
+	"audio.clock.tick",
+	"audio.clock.waiting",
+	"audio.clock.same-buffered",
+	"audio.clock.same-empty",
+	"audio.clock.same-gap",
+	"audio.clock.ahead-of-snapshot",
+	"audio.clock.rate-zero",
 	"audio.stream.unsupported",
 	"audio.driver.denied",
 	"audio.driver.media",
@@ -94,6 +103,9 @@ function deliver(subscription: typeof active, code: Code) {
 	try {
 		subscription.sink(code);
 	} catch {}
+}
+export function diagnosticsActive() {
+	return !!active && !active.signal.aborted;
 }
 export function diag(code: Code) {
 	deliver(active, code);

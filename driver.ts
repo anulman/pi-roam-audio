@@ -1,7 +1,7 @@
 import type { OutputLease } from "./contract.web.ts";
 import { NativeControls } from "./controls.ts";
 import type { DeviceHub } from "./devices.ts";
-import { diag } from "./diagnostics.ts";
+import { diag, diagnosticsActive } from "./diagnostics.ts";
 import type { Driver, DriverCommand, DriverEventName, Item, Selection, Snapshot } from "./driver-contract.ts";
 import { sessionInterrupted } from "./hold.ts";
 
@@ -121,8 +121,11 @@ class Transport {
 	}
 	#last: Snapshot = { phase: "idle", prepared: false, position: 0, duration: 0, seekable: false };
 	#emit(transfer = false) {
-		const s = this.snapshot();
 		const track = this.#track;
+		const el = this.#output?.element;
+		if (track?.phase === "playing" && el && el.readyState > 0 && Number.isFinite(el.currentTime))
+			track.position = el.currentTime;
+		const s = this.snapshot();
 		const view = this.#output?.element.ownerDocument.defaultView;
 		if (view && track && this.#policy.lock && !track.stream.signal.aborted) {
 			const { title, filename, artist, album } = track.items.current;
@@ -218,6 +221,21 @@ class Transport {
 		shared.target = lower ? 0.2 : 1;
 		if (!shared.gain) this.#top?.queue?.level(shared.target);
 		diag(lower ? "audio.duck" : "audio.rise");
+		this.#sampleClock();
+	}
+	#sampleClock() {
+		if (!diagnosticsActive()) return;
+		const track = this.#track;
+		const el = this.#output?.element;
+		if (!el || track?.phase !== "playing" || el.paused || el.seeking || track.stream.signal.aborted) return;
+		if (el.playbackRate === 0) return diag("audio.clock.rate-zero");
+		if (el.currentTime > track.position) return diag("audio.clock.ahead-of-snapshot");
+		const ranges = el.buffered;
+		for (let i = 0; i < ranges?.length; i++) {
+			if (ranges.start(i) > el.currentTime) return diag("audio.clock.same-gap");
+			if (ranges.end(i) > el.currentTime) return diag("audio.clock.same-buffered");
+		}
+		diag("audio.clock.same-empty");
 	}
 	begin(): OutputLease | undefined {
 		if (
@@ -401,6 +419,10 @@ class Transport {
 				this.#return = undefined;
 				diag(visible() ? "audio.hide.return" : "audio.hide");
 				if (!bound && !visible()) detach();
+				else if (bound && this.#track?.phase === "playing") {
+					this.#sampleClock();
+					this.#emit();
+				}
 			},
 			{ signal },
 		);
@@ -598,8 +620,41 @@ class Transport {
 		};
 		on("loadedmetadata", progress);
 		on("durationchange", progress);
-		on("timeupdate", progress);
+		let advanced = false;
+		let waited = false;
+		const reset = () => {
+			advanced = false;
+			waited = false;
+		};
+		on("waiting", () => {
+			if (track.phase !== "playing" || element.seeking || waited) return;
+			waited = true;
+			diag("audio.clock.waiting");
+			this.#sampleClock();
+		});
+		this.#top?.queue?.addEventListener(
+			"clock",
+			() => {
+				if (
+					this.#track === track &&
+					this.#live() &&
+					track.phase === "playing" &&
+					element.src === url &&
+					Math.floor(element.currentTime) !== Math.floor(track.position)
+				)
+					progress();
+			},
+			{ signal: track.stream.signal },
+		);
+		on("timeupdate", () => {
+			if (!advanced && track.phase === "playing" && !element.seeking && element.currentTime > track.position) {
+				advanced = true;
+				diag("audio.clock.tick");
+			}
+			progress();
+		});
 		on("seeking", () => {
+			reset();
 			diag("audio.driver.seek");
 			progress();
 			if (this.#track === track) this.#announce("seeking");
@@ -616,6 +671,7 @@ class Transport {
 			if (element.paused && !element.ended && (track.phase === "playing" || this.#pending)) this.#pause("paused");
 		});
 		on("play", () => {
+			reset();
 			if (!this.#pending && track.phase !== "playing") this.#nativeReturn(track, element);
 		});
 		on("ended", () => {
