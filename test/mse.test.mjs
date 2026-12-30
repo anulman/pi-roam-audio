@@ -119,3 +119,11 @@ test("early Managed Media Source demand is visible without opening or waking the
 	assert.deepEqual(events, ["audio.mms.startstreaming"]);
 	assert.deepEqual(f.stages, []);
 });
+
+test("Voice retains the managed queue target when joining and leaving music", () => {
+	const queue = new Playlist();
+	for (const active of [false, true, false, true]) {
+		queue.voice(active);
+		assert.deepEqual(queue.policy, { ahead: 0.34, refill: 0.27 });
+	}
+});

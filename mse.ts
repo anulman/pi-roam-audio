@@ -76,7 +76,7 @@ class Slot {
 	}
 }
 
-const directAhead = 0.34;
+const managedQueue = Object.freeze({ ahead: 0.34, refill: 0.27 });
 
 export class Playlist extends EventTarget {
 	readonly inline = typeof window !== "undefined" && !!managed();
@@ -93,9 +93,10 @@ export class Playlist extends EventTarget {
 		this.#speech = active;
 		this.dispatchEvent(new Event("voice"));
 	}
-	policy(at: number) {
-		if (!this.#speech) return { ahead: directAhead, refill: 0.27 };
-		return at < 0.1 ? { ahead: 0.142, refill: 0.132 } : { ahead: 0.124, refill: 0.11 };
+	readonly policy = managedQueue;
+	prerollThreshold(at: number) {
+		if (!this.#speech) return managedQueue.ahead;
+		return at < 0.1 ? 0.142 : 0.124;
 	}
 	#current?: MediaFile;
 	#slots = new Map<MediaFile, Slot>();
@@ -311,14 +312,14 @@ async function pump(
 				if (source.readyState === "open") source.endOfStream();
 				return;
 			}
-			const policy = playlist.policy(now);
+			const policy = playlist.policy;
 			const needPreroll = level && !audio.paused && audio.readyState < 3;
-			if (needPreroll && !preroll && end - now >= policy.ahead && end - now < directAhead) {
+			if (needPreroll && !preroll && end - now >= playlist.prerollThreshold(now) && end - now < policy.ahead) {
 				preroll = true;
 				diag("audio.stream.preroll");
 			}
 			const ahead = level ? policy.ahead : audio.paused ? 0.6 : 4;
-			if (end - now >= (needPreroll ? directAhead : ahead)) {
+			if (end - now >= ahead) {
 				priming = false;
 				if (filled) trace("audio.pump.full");
 				if (afterWait()) trace("audio.after.full");
