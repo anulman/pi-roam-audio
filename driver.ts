@@ -5,6 +5,7 @@ import { diag } from "./diagnostics.ts";
 import type { Driver, DriverCommand, DriverEventName, Item, Selection, Snapshot } from "./driver-contract.ts";
 import { sessionInterrupted } from "./hold.ts";
 
+import { UnsupportedStream } from "./mse.ts";
 import { PreparedAudio } from "./prime.ts";
 import { liveStart, session, startRequests } from "./request.ts";
 
@@ -33,6 +34,7 @@ type Track = {
 	stream: AbortController;
 	phase: Exclude<Snapshot["phase"], "idle">;
 	reason?: string;
+	started?: boolean;
 	position: number;
 	duration: number;
 };
@@ -433,15 +435,26 @@ class Transport {
 	#pause(phase: "paused" | "suspended") {
 		const track = this.#track;
 		if (!track || track.stream.signal.aborted) return false;
+		const cancelLoad = this.#pending && !track.started;
 		this.#cancel();
 		const audio = this.#output?.element;
 		audio?.pause();
 		if (audio && audio.readyState > 0 && Number.isFinite(audio.currentTime)) track.position = audio.currentTime;
-		this.#phase(track, phase);
+		if (cancelLoad && audio?.src) {
+			track.stream.abort();
+			audio.removeAttribute("src");
+			audio.load();
+			diag("audio.stream.release");
+			this.#track = { ...track, duration: 0, stream: new AbortController() };
+			this.#phase(this.#track, phase);
+		} else this.#phase(track, phase);
 		return true;
 	}
 	#fail(track: Track, reason: string) {
-		if (this.#track !== track) return;
+		if (this.#track !== track || track.stream.signal.aborted) return;
+		if (reason === "stream") diag("audio.stream.fail");
+		if (reason === "unsupported") diag("audio.stream.unsupported");
+		if (reason === "denied" || reason === "media") diag(`audio.driver.${reason}`);
 		this.#cancel();
 		track.stream.abort();
 		this.#output?.element.pause();
@@ -511,10 +524,17 @@ class Transport {
 						AbortSignal.any([track.stream.signal, opening.signal]),
 						element,
 						() => this.#fail(track, "stream"),
+						(stage) => {
+							if (this.#pending !== pending || this.#track !== track) return;
+							diag(`audio.stream.${stage}`);
+							track.reason = stage;
+							this.#emit();
+						},
 					);
 			if (!element.src && !open) throw Error();
 			const promise = !open || typeof open === "string" ? start(open) : open.then(start);
-			this.#phase(track, "loading");
+			if (open) diag("audio.stream.open");
+			this.#phase(track, "loading", open && !track.items.current.blob ? "opening" : undefined);
 			void promise.then(
 				() => {
 					if (this.#pending !== pending) return;
@@ -529,6 +549,7 @@ class Transport {
 						return;
 					}
 					this.#pending = undefined;
+					track.started = true;
 					this.#phase(track, "playing");
 				},
 				() => {
@@ -536,8 +557,8 @@ class Transport {
 				},
 			);
 			return true;
-		} catch {
-			this.#fail(track, "unavailable");
+		} catch (error) {
+			this.#fail(track, error instanceof UnsupportedStream ? "unsupported" : "unavailable");
 			return false;
 		}
 	}

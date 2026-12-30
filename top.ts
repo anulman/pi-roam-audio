@@ -1,5 +1,5 @@
 import type { MediaFile } from "./driver-contract.ts";
-import { Playlist } from "./mse.ts";
+import { Playlist, type StreamStage } from "./mse.ts";
 export class Top extends EventTarget {
 	readonly #alive = new AbortController();
 	readonly signal = this.#alive.signal;
@@ -17,7 +17,13 @@ export class Top extends EventTarget {
 		if (!this.signal.aborted) return document.createElement("audio");
 	}
 
-	open(file: MediaFile, signal: AbortSignal, audio: HTMLAudioElement, failed: () => void): string | Promise<string> {
+	open(
+		file: MediaFile,
+		signal: AbortSignal,
+		audio: HTMLAudioElement,
+		failed: () => void,
+		stage: (name: StreamStage) => void = () => {},
+	): string | Promise<string> {
 		this.signal.throwIfAborted();
 		signal.throwIfAborted();
 		if (audio.ownerDocument !== document) throw Error("Wrong playback document");
@@ -39,7 +45,7 @@ export class Top extends EventTarget {
 			const result = file.blob(lifetime);
 			return result instanceof Blob ? publish(result) : result.then(publish);
 		}
-		return this.queue.open(file, AbortSignal.any([signal, this.signal]), audio, failed);
+		return this.queue.open(file, AbortSignal.any([signal, this.signal]), audio, failed, stage);
 	}
 	dispose() {
 		this.queue.select();

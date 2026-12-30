@@ -255,3 +255,41 @@ test("a pending foreground URL cannot start after hiding", async () => {
 	assert(!f.el.src);
 	f.grant.abort();
 });
+
+test("Cancel retires an assigned source while native playback is pending, without losing the saved cue", async () => {
+	const f = setup();
+	const lease = f.begin();
+	lease.attach(f.ctx);
+	await Promise.resolve();
+	const load = Promise.withResolvers();
+	f.el.block = load.promise;
+	const opens = [];
+	f.frame.open = (_file, signal, _audio, failed, stage) => {
+		opens.push({ signal, failed, stage });
+		return `https://example.test/stream${opens.length}`;
+	};
+	const file = { id: "A", title: "A", size: 8192, mime: "audio/flac", read: async () => new Uint8Array(0) };
+	assert(f.client.dispatch({ type: "play", selection: { current: file }, offset: 77.44 }));
+	opens[0].stage("header");
+	assert.equal(f.client.snapshot().reason, "header");
+	assert(f.client.dispatch({ type: "pause" }));
+	assert(opens[0].signal.aborted);
+	assert.equal(f.el.src, "");
+	assert.equal(f.client.snapshot().phase, "paused");
+	assert.equal(f.client.snapshot().position, 77.44);
+	f.el.block = undefined;
+	assert(f.client.dispatch({ type: "play" }));
+	assert.equal(opens.length, 2);
+	opens[0].failed();
+	opens[0].stage("submitted");
+	load.resolve();
+	await new Promise((r) => setImmediate(r));
+	assert.equal(f.client.snapshot().phase, "playing");
+	assert.equal(f.el.currentTime, 77.44);
+	assert(f.client.dispatch({ type: "pause" }));
+	assert(!opens[1].signal.aborted);
+	assert(f.client.dispatch({ type: "play" }));
+	await Promise.resolve();
+	assert.equal(opens.length, 2);
+	f.grant.abort();
+});

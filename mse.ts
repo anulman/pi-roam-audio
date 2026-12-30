@@ -2,6 +2,9 @@ import type { MediaFile, Selection } from "./driver-contract.ts";
 import { openFlac } from "./mse-flac.ts";
 import { type Chunk, raw } from "./mse-read.ts";
 
+export type StreamStage = "header" | "init" | "frames" | "append" | "submitted";
+export class UnsupportedStream extends Error {}
+
 const codec = 'audio/mp4; codecs="fLaC"';
 const managed = () => (window as Window & { ManagedMediaSource?: typeof MediaSource }).ManagedMediaSource;
 function engine() {
@@ -55,7 +58,9 @@ class Slot {
 		const previous = this.#initial;
 		if (previous) {
 			const warm = this.#warm;
-			const cancel = () => warm?.abort();
+			const cancel = () => {
+				if (this.#warm === warm) this.park();
+			};
 			signal.addEventListener("abort", cancel, { once: true });
 			try {
 				await previous;
@@ -112,31 +117,45 @@ export class Playlist extends EventTarget {
 				else slot.park();
 			}
 	}
-	open(file: MediaFile, signal: AbortSignal, audio: HTMLAudioElement, failed: () => void) {
+	open(
+		file: MediaFile,
+		signal: AbortSignal,
+		audio: HTMLAudioElement,
+		failed: () => void,
+		stage: (name: StreamStage) => void,
+	) {
 		const type = engine();
-		if (!type || file.mime !== "audio/flac") throw Error("Unsupported MediaSource format");
+		if (!type || file.mime !== "audio/flac") throw new UnsupportedStream();
 		const slot = this.#slots.get(file) ?? new Slot(file);
 		const life = AbortSignal.any([slot.live.signal, signal]);
 		const source = new type();
 		const url = URL.createObjectURL(source);
-		const remote = audio.disableRemotePlayback;
-		if (type === managed()) audio.disableRemotePlayback = true;
+		const local = type === managed() && !audio.hasAttribute("disableremoteplayback");
+		if (local) audio.setAttribute("disableremoteplayback", "");
 		life.addEventListener(
 			"abort",
 			() => {
 				URL.revokeObjectURL(url);
-				if (type === managed()) audio.disableRemotePlayback = remote;
+				if (local) audio.removeAttribute("disableremoteplayback");
 			},
 			{ once: true },
 		);
+		source.addEventListener("sourceclose", failed, { once: true, signal: life });
 		source.addEventListener(
 			"sourceopen",
 			() => {
-				void pump(source, slot, audio, life, failed, this.inline ? () => this.#level : undefined, this).catch(
-					() => {
-						if (!life.aborted) failed();
-					},
-				);
+				void pump(
+					source,
+					slot,
+					audio,
+					life,
+					failed,
+					stage,
+					this.inline ? () => this.#level : undefined,
+					this,
+				).catch(() => {
+					if (!life.aborted) failed();
+				});
 			},
 			{ once: true, signal: life },
 		);
@@ -175,17 +194,21 @@ async function pump(
 	audio: HTMLAudioElement,
 	life: AbortSignal,
 	failed: () => void,
+	stage: (name: StreamStage) => void,
 	level: (() => number) | undefined,
 	playlist: Playlist,
 ) {
+	stage("header");
 	const track = await slot.promote(life, level);
 	life.throwIfAborted();
+	stage("init");
 	const buffer = source.addSourceBuffer(codec);
 	source.duration = track.duration;
 	await update(buffer, life, () => buffer.appendBuffer(track.config));
 	buffer.appendWindowEnd = track.duration + 0.001;
 	let task: AbortController | undefined;
 	let dirty = false;
+	let submitted = false;
 	let seeking = false;
 	let discard = false;
 	let priming = false;
@@ -232,6 +255,7 @@ async function pump(
 				}
 				return;
 			}
+			if (!submitted) stage("frames");
 			const segment = await track.segment(end, signal);
 			signal.throwIfAborted();
 			const ranges = buffer.buffered;
@@ -239,6 +263,7 @@ async function pump(
 			if (ranges.length && ranges.end(ranges.length - 1) > now + 10)
 				await update(buffer, life, () => buffer.remove(now + 7, Infinity));
 			signal.throwIfAborted();
+			if (!submitted) stage("append");
 			try {
 				await update(buffer, life, () => buffer.appendBuffer(segment.data));
 			} catch (error) {
@@ -246,6 +271,10 @@ async function pump(
 				await update(buffer, life, () => buffer.remove(0, now - 1));
 				signal.throwIfAborted();
 				await update(buffer, life, () => buffer.appendBuffer(segment.data));
+			}
+			if (!submitted) {
+				submitted = true;
+				stage("submitted");
 			}
 			if (segment.last && covering(buffer.buffered, now) >= track.duration - 0.00005) {
 				source.endOfStream();

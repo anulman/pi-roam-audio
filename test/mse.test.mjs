@@ -1,0 +1,106 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { Playlist, UnsupportedStream } from "../mse.ts";
+
+function manager(t) {
+	class ManagedMediaSource extends EventTarget {
+		static isTypeSupported() {
+			return true;
+		}
+	}
+	globalThis.window = { ManagedMediaSource };
+	let source;
+	t.mock.method(URL, "createObjectURL", (value) => {
+		source = value;
+		return "blob:example";
+	});
+	const attributes = new Set();
+	const audio = {
+		hasAttribute: (k) => attributes.has(k),
+		setAttribute: (k) => attributes.add(k),
+		removeAttribute: (k) => attributes.delete(k),
+	};
+	const queue = new Playlist();
+	const stages = [];
+	const file = { mime: "audio/flac", size: 1024, read: async () => new Uint8Array(1024) };
+	let errors = 0;
+	function open() {
+		const stop = new AbortController();
+		queue.open(
+			file,
+			stop.signal,
+			audio,
+			() => errors++,
+			(stage) => stages.push(stage),
+		);
+		return stop;
+	}
+	return {
+		queue,
+		file,
+		open,
+		attributes,
+		stages,
+		get source() {
+			return source;
+		},
+		get errors() {
+			return errors;
+		},
+	};
+}
+for (const inherited of [false, true])
+	test(`Managed stream holds the native disable-remote attribute, inherited=${inherited}`, (t) => {
+		const f = manager(t);
+		if (inherited) f.attributes.add("disableremoteplayback");
+		const stop = f.open();
+		assert(f.attributes.has("disableremoteplayback"));
+		stop.abort();
+		assert.equal(f.attributes.has("disableremoteplayback"), inherited);
+		f.source.dispatchEvent(new Event("sourceclose"));
+		assert.equal(f.errors, 0);
+	});
+test("unsupported format rejects before opening, unexpected source close fails once", (t) => {
+	const f = manager(t);
+	f.file.mime = "audio/wav";
+	assert.throws(f.open, UnsupportedStream);
+	f.file.mime = "audio/flac";
+	const stop = f.open();
+	f.source.dispatchEvent(new Event("sourceclose"));
+	f.source.dispatchEvent(new Event("sourceclose"));
+	assert.equal(f.errors, 1);
+	stop.abort();
+});
+test("cancel a promoted but unfinished neighbor, then open with fresh bytes", async (t) => {
+	const f = manager(t);
+	const pulls = [];
+	f.file.read = (_pos, _n, signal) => {
+		const pending = Promise.withResolvers();
+		pulls.push({ signal, pending });
+		return pending.promise;
+	};
+	f.queue.select({ current: { mime: "audio/wav" }, next: f.file });
+	f.queue.playing(true);
+	const tick = () => new Promise((r) => setImmediate(r));
+	await tick();
+	assert.equal(pulls.length, 1);
+	f.queue.select({ current: f.file });
+	const first = f.open();
+	f.source.dispatchEvent(new Event("sourceopen"));
+	await tick();
+	assert.equal(pulls.length, 1);
+	first.abort();
+	assert(pulls[0].signal.aborted);
+	const second = f.open();
+	f.source.dispatchEvent(new Event("sourceopen"));
+	await tick();
+	assert.equal(pulls.length, 2);
+	pulls[0].pending.resolve(new Uint8Array(1024));
+	await tick();
+	assert.equal(f.errors, 0);
+	assert.deepEqual(f.stages, ["header", "header"]);
+	pulls[1].pending.reject(Error("provider denied"));
+	await tick();
+	assert.equal(f.errors, 1);
+	second.abort();
+});

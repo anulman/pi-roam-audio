@@ -21,6 +21,8 @@ type Target = {
 type Entry = { id: string; kind: DeviceKind; handle: string; label: string };
 type Offer = Parameters<ClientDevices["attachPlayer"]>[0];
 type Voice = { adapter: VoiceDevices; selected?: string; reset?: Entry; captured?: string; version: number };
+const remoteDisabled = (element: HTMLAudioElement) =>
+	element.disableRemotePlayback || element.hasAttribute?.("disableremoteplayback");
 const visible = () => document.visibilityState === "visible";
 const same = (a: DeviceScope, b: DeviceScope) => a.session === b.session && a.conversation === b.conversation;
 function errorStatus(error: unknown): DeviceStatus {
@@ -184,7 +186,7 @@ export class DeviceHub extends EventTarget implements DevicePort {
 				target &&
 				sessionRoute(target) &&
 				target.element &&
-				!target.element.disableRemotePlayback &&
+				!remoteDisabled(target.element) &&
 				typeof target.element.webkitShowPlaybackTargetPicker === "function"
 			),
 			canSelectOutput,
@@ -304,7 +306,7 @@ export class DeviceHub extends EventTarget implements DevicePort {
 				}
 				if (!target || target !== this.#target || !view(target)) return "stale";
 				const { element } = target;
-				if (action === "picker" && element?.webkitShowPlaybackTargetPicker && !element.disableRemotePlayback) {
+				if (action === "picker" && element?.webkitShowPlaybackTargetPicker && !remoteDisabled(element)) {
 					element.webkitShowPlaybackTargetPicker();
 					return "requested";
 				}
