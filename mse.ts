@@ -8,7 +8,8 @@ export class UnsupportedStream extends Error {}
 
 const codec = 'audio/mp4; codecs="fLaC"';
 const managed = () => (window as Window & { ManagedMediaSource?: typeof MediaSource }).ManagedMediaSource;
-function engine() {
+function engine(mime: string) {
+	if (mime !== "audio/flac") return;
 	for (const type of [globalThis.MediaSource, managed()]) if (type?.isTypeSupported(codec)) return type;
 }
 class Slot {
@@ -79,6 +80,9 @@ class Slot {
 const managedQueue = Object.freeze({ ahead: 0.34, refill: 0.27 });
 
 export class Playlist extends EventTarget {
+	supports(mime: string) {
+		return !!engine(mime);
+	}
 	readonly inline = typeof window !== "undefined" && !!managed();
 
 	#level = 1;
@@ -139,8 +143,8 @@ export class Playlist extends EventTarget {
 		stage: (name: StreamStage) => void,
 		initial = 0,
 	) {
-		const type = engine();
-		if (!type || file.mime !== "audio/flac") throw new UnsupportedStream();
+		const type = engine(file.mime);
+		if (!type) throw new UnsupportedStream();
 		const slot = this.#slots.get(file) ?? new Slot(file);
 		const life = AbortSignal.any([slot.live.signal, signal]);
 		const source = new type();

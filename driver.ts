@@ -92,6 +92,7 @@ export function createDriver(
 			: {}),
 		continuity,
 		signal,
+		supports: (mime: string, source: "blob" | "range") => top?.supports(mime, source) ?? false,
 		snapshot: () => player.snapshot(),
 		dispatch: (command: DriverCommand) => player.dispatch(command),
 	}) as Driver;

@@ -25,3 +25,32 @@ test("a player cannot issue Blob URLs outside its own document or lifetime", () 
 	assert.equal(player.createAudio(), undefined);
 	assert.throws(() => player.open(file, signal, audio), { name: "AbortError" });
 });
+
+test("a native decoder does not imply a range transport", () => {
+	globalThis.document = {
+		body: {},
+		createElement: () => ({ canPlayType: (mime) => (mime === 'audio/mp4; codecs="alac"' ? "" : "maybe") }),
+	};
+	globalThis.window = {};
+	window.top = window;
+	const top = Top.create();
+	assert.equal(top.supports("audio/mp4", "blob"), true);
+	assert.equal(top.supports('audio/mp4; codecs="alac"', "blob"), false);
+	assert.equal(top.supports("audio/mp4", "range"), false);
+	let probes = 0;
+	window.ManagedMediaSource = {
+		isTypeSupported: () => {
+			probes++;
+			return false;
+		},
+	};
+	for (let i = 0; i < 5000; i++) assert.equal(top.supports("audio/flac", "range"), false);
+	assert.equal(probes, 1);
+	assert.equal(top.supports("audio/flac", "blob"), true);
+	top.dispose();
+	window.ManagedMediaSource = { isTypeSupported: (mime) => mime === 'audio/mp4; codecs="fLaC"' };
+	const next = Top.create();
+	assert.equal(next.supports("audio/flac", "range"), true);
+	next.dispose();
+	assert.equal(next.supports("audio/flac", "range"), false);
+});

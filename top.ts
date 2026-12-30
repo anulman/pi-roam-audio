@@ -7,6 +7,22 @@ export class Top {
 	static create() {
 		if (typeof document !== "undefined" && document.body && window.top === window) return new Top();
 	}
+	#probe?: HTMLAudioElement;
+	#formats = new Map<string, boolean>();
+	supports(mime: string, source: "blob" | "range") {
+		if (this.signal.aborted) return false;
+		const key = `${source}:${mime}`;
+		const cached = this.#formats.get(key);
+		if (cached !== undefined) return cached;
+		let supported: boolean;
+		if (source === "range") supported = this.queue.supports(mime);
+		else {
+			this.#probe ??= document.createElement("audio");
+			supported = !!this.#probe.canPlayType(mime);
+		}
+		this.#formats.set(key, supported);
+		return supported;
+	}
 	createAudio() {
 		if (!this.signal.aborted) return document.createElement("audio");
 	}
