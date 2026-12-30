@@ -51,7 +51,12 @@ export async function muted(mode = "playing", hardware = false, startMuted = tru
 		},
 	});
 	f.session.type = "auto";
-	const system = voiceSystem(voice.signal, () => true, f.mix, f.begin);
+	if (mode === "idle") {
+		window.top = window;
+		document.createElement = () => f.el;
+		f.client.dispatch({ ...f.settings, shared: false, idleVoice: true });
+	}
+	const system = voiceSystem(voice.signal, () => true, f.mix, mode === "idle" ? f.prepareBackground : f.begin);
 	const duplex = createDuplex(voice.signal, system);
 	duplex.prepare(true);
 	await duplex.start({
@@ -61,7 +66,7 @@ export async function muted(mode = "playing", hardware = false, startMuted = tru
 	});
 	await Promise.resolve();
 	const stale = processors[0].onaudioprocess;
-	if (mode !== "voice") {
+	if (mode !== "voice" && mode !== "idle") {
 		f.play();
 		await Promise.resolve();
 		f.seek(34);

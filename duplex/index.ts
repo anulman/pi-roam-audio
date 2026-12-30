@@ -90,9 +90,9 @@ class Duplex implements DuplexDriver {
 	quarantine(signal: AbortSignal, revoke: () => void) {
 		const context = this.#micAudioContext,
 			track = this.#micStream?.getAudioTracks()[0],
-			lease = this.#output.attached(),
+			lease = this.#output.attached() ?? this.#output.idle?.(),
 			proof = this.#continuity;
-		if (!proof?.() || !this.#muted || this.inputRequested) return void this.#client?.trace()("voice.hold.duplex");
+		if (!proof?.(true) || !this.#muted || this.inputRequested) return void this.#client?.trace()("voice.hold.duplex");
 		if (
 			!context ||
 			!track ||
@@ -112,7 +112,7 @@ class Duplex implements DuplexDriver {
 			proof() &&
 			context === this.#micAudioContext &&
 			context.state !== "closed" &&
-			this.#output.attached() === lease;
+			(this.#output.attached() ?? this.#output.idle?.()) === lease;
 		track.addEventListener("ended", revoke, { signal });
 		lease.addEventListener("abort", revoke, { signal });
 		context.addEventListener(
@@ -125,6 +125,7 @@ class Duplex implements DuplexDriver {
 		return {
 			check,
 			release: () => {
+				if (!proof(false)) throw Error("Room offline");
 				this.#held = false;
 			},
 		};
@@ -184,7 +185,7 @@ class Duplex implements DuplexDriver {
 	/** The microphone is muted (each start begins unmuted). */
 	#muted = false;
 	#deviceMuted = false;
-	#continuity?: () => boolean;
+	#continuity?: (holding?: boolean) => boolean;
 	#unobserve?: () => void;
 	readonly #activation = new HeadsetActivation();
 	#joining = false;
@@ -508,17 +509,17 @@ class Duplex implements DuplexDriver {
 				} else this.#releaseDuplex("muted");
 			}
 			if (headset) this.#client.trace()(this.#retained ? "voice.headset.retained" : "voice.headset.detached");
-			if (track && lease && !lease.aborted && this.#ready()) {
+			const session = lease ?? this.#output.idle?.();
+			if (track && session && !session.aborted && this.#ready()) {
 				const same = currentPolicy();
-				this.#continuity = () => {
+				this.#continuity = (holding = this.#held) => {
 					const room = this.#client.transport();
 					return (
 						this.#running &&
 						!this.inputRequested &&
-						!lease.aborted &&
+						!session.aborted &&
 						room.owner &&
-						room.online &&
-						!room.awaiting &&
+						(holding || (room.online && !room.awaiting)) &&
 						same() &&
 						this.#micStream?.getAudioTracks()[0] === track &&
 						track.readyState === "live" &&

@@ -64,6 +64,7 @@ export interface AudioClient {
 }
 
 export interface OutputLease {
+	readonly idle?: AbortSignal;
 	background?(signal: AbortSignal, current: () => boolean): void;
 	attach(
 		context: AudioContext,
@@ -76,6 +77,7 @@ export interface OutputLease {
 }
 export interface Participant {
 	readonly continuity?: import("./continuity.ts").Continuity;
+	hold?(signal: AbortSignal): boolean;
 	monitor?(signal: AbortSignal, proof: import("./continuity.ts").Monitor): void;
 	readonly devices?: ProviderDevices;
 	openDuplex(signal: AbortSignal): DuplexDriver;

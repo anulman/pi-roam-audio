@@ -114,18 +114,22 @@ export default defineFacet((host, self) => {
 					)
 				);
 			};
-			if (routes.held) {
+			const recover = () => {
+				if (page.usableRegistry(PageConnection)?.value !== "connected") return;
 				void routes.reconnect(fresh)?.then(() => {
 					if (token === epoch.current && !routes.held) devices.enable();
 				});
-				return;
+			};
+			if (routes.held) recover();
+			else {
+				const bind = () => routes.select({ provider, client, allowed });
+				if (!reconnecting.current) bind();
+				else
+					void fresh().then((ok) => {
+						if (ok) bind();
+					});
 			}
-			const bind = () => routes.select({ provider, client, allowed });
-			if (!reconnecting.current) bind();
-			else
-				void fresh().then((ok) => {
-					if (ok) bind();
-				});
+			routes.onRecovery(recover);
 		}, [page, person, connected, provider, client, revision, providers, clients, remote, sources, overlap]);
 		return null;
 	});

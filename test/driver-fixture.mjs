@@ -113,7 +113,13 @@ export function setup() {
 		}
 	};
 	const shared = mix.acquire();
-	const { client, begin, quarantine } = createDriver(grant.signal, () => true, mix, undefined, frame);
+	const { client, begin, quarantine, prepareBackground } = createDriver(
+		grant.signal,
+		() => true,
+		mix,
+		undefined,
+		frame,
+	);
 	const settings = { type: "configure", shared: true, duck: true, quiet: false, lock: true };
 	client.dispatch(settings);
 	const action = (action, options = {}) => handlers.get(action)?.({ action, ...options });
@@ -145,6 +151,7 @@ export function setup() {
 		client,
 		grant,
 		begin,
+		prepareBackground,
 		quarantine,
 		visibility,
 		transition,

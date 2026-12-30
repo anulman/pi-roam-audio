@@ -15,6 +15,7 @@ export interface VoiceSystem {
 		mutedPlayback?: () => AbortSignal | undefined,
 		mutedSession?: () => object | undefined,
 	): void;
+	idle?(): AbortSignal | undefined;
 	attached(): AbortSignal | undefined;
 	beforeResume(explicit: boolean): boolean;
 }
@@ -113,6 +114,7 @@ export function voiceSystem(
 			lease?.attach(context, mutedPlayback, mutedSession);
 			devices?.duplex(context, signal, current);
 		},
+		idle: () => lease?.idle,
 		attached: () => lease?.attached?.(),
 		beforeResume: (explicit) => !signal.aborted && current() && (lease?.beforeResume(explicit) ?? true),
 	};

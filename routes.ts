@@ -43,6 +43,7 @@ export function registerRoutes(host: FacetHost<PiRoamPrincipal>, devices?: Devic
 		clients = offers();
 	host.serve(AudioProviders, providers);
 	host.serve(AudioClients, clients);
+	let recover: (() => void) | undefined;
 	let selection: Selection | undefined;
 	let refresh: (() => void) | undefined;
 	let running: ReturnType<typeof route> | undefined;
@@ -86,9 +87,20 @@ export function registerRoutes(host: FacetHost<PiRoamPrincipal>, devices?: Devic
 					: providers.read(p.value)?.size === 0) &&
 				(pair.client ? clients.read(c.value)?.get(pair.client) === to : clients.read(c.value)?.size === 0);
 			if (!current()) return;
-			const session = route(from ?? Object.freeze({}), to, current, devices, () => {
-				if (running === session) select(undefined);
-			});
+			const session = route(
+				from ?? Object.freeze({}),
+				to,
+				current,
+				devices,
+				() => {
+					if (running === session) select(undefined);
+				},
+				() => {
+					setTimeout(() => {
+						if (running === session && session.continuity.state === "held") recover?.();
+					}, 2000);
+				},
+			);
 			running = session;
 			output?.set(session.provider);
 			input?.set(session.client);
@@ -122,10 +134,14 @@ export function registerRoutes(host: FacetHost<PiRoamPrincipal>, devices?: Devic
 		clients: clients.read,
 		select,
 		hold() {
-			if (!running?.hold()) select(undefined);
+			if (running?.continuity.state === "held") running.interrupt();
+			else if (!running?.hold()) select(undefined);
 		},
 		get held() {
 			return running?.continuity.state === "held";
+		},
+		onRecovery(callback: () => void) {
+			recover = callback;
 		},
 		reconnect(fresh: () => Promise<boolean>) {
 			return running?.reconnect(fresh);

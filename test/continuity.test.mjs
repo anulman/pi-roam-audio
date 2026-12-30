@@ -72,3 +72,82 @@ for (const event of [
 		assert(f.duplex.muted && !f.events.includes("input"));
 		assert.equal(f.log.filter((x) => x === "play").length, 1);
 	});
+
+for (const phase of ["route", "room"]) {
+	test(`a second disconnect during ${phase} verification cannot release or close the next attempt`, async () => {
+		const stalled = Promise.withResolvers();
+		let checks = 0,
+			releases = 0,
+			signal;
+		const gap = new Quarantine(() => assert.fail());
+		assert(
+			gap.hold({
+				check: () => true,
+				hold: () => true,
+				verify: async (s) => {
+					checks++;
+					if (phase === "room" && checks === 1) {
+						signal = s;
+						return stalled.promise;
+					}
+					return true;
+				},
+				release: () => {
+					releases++;
+				},
+			}),
+		);
+		const first = gap.reconnect(async () => (phase === "route" ? stalled.promise : true));
+		await new Promise((resolve) => setImmediate(resolve));
+		gap.interrupt();
+		if (phase === "room") assert(signal.aborted);
+		stalled.resolve(true);
+		await first;
+		assert.equal(gap.view.state, "held");
+		assert.equal(releases, 0);
+		await gap.reconnect(async () => true);
+		assert.equal(releases, 1);
+		assert.equal(checks, phase === "room" ? 2 : 1);
+		gap.close();
+	});
+}
+
+test("muted quarantine retains the existing track through speech loss, never owner or device loss", async (t) => {
+	const f = await muted("playing", true);
+	t.after(f.close);
+	f.room.online = false;
+	const scope = new AbortController();
+	const guard = f.duplex.quarantine(scope.signal, () => assert.fail());
+	assert(guard?.check());
+	assert(f.quarantine(true));
+	f.action("togglemicrophone", { isActivating: true });
+	assert(f.duplex.muted && !f.events.includes("input"));
+	f.room.awaiting = true;
+	assert(guard.check());
+	f.room.owner = false;
+	assert(!guard.check());
+	f.room.owner = true;
+	f.tap.readyState = "ended";
+	assert(!guard.check());
+	scope.abort();
+});
+
+test("a muted idle Voice lease survives a room outage without attaching Music or restarting the loop", async (t) => {
+	const f = await muted("idle", true);
+	t.after(f.close);
+	assert(!f.system.attached() && f.el.loop);
+	const lease = f.system.idle();
+	const scope = new AbortController();
+	f.room.online = false;
+	const guard = f.duplex.quarantine(scope.signal, () => assert.fail());
+	assert(guard?.check());
+	assert(f.quarantine(true));
+	assert(f.el.paused && !f.el.loop);
+	f.room.online = true;
+	assert(f.quarantine(false));
+	scope.abort();
+	guard.release();
+	assert.equal(f.system.idle(), lease);
+	assert(!f.system.attached() && f.el.paused && f.duplex.muted);
+	assert.equal(f.events.filter((event) => event === "capture").length, 1);
+});

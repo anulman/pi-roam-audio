@@ -16,6 +16,7 @@ export function route(
 	current: () => boolean,
 	devices?: DeviceHub,
 	revoke?: () => void,
+	speechLost?: () => void,
 ) {
 	const life = new AbortController();
 	let open = true;
@@ -71,6 +72,16 @@ export function route(
 	}
 	const participant: Participant = {
 		continuity,
+		hold(signal) {
+			if (signal !== active || signal.aborted || !valid() || !monitor || !speechLost) return false;
+			if (continuity.state === "held") return true;
+			if (!hold()) {
+				revoke?.();
+				return false;
+			}
+			speechLost();
+			return true;
+		},
 		monitor(signal, proof) {
 			if (signal === active && !signal.aborted && live() && !monitor) monitor = proof;
 		},
@@ -126,52 +137,54 @@ export function route(
 		client: (key, receiver, permission) => bind(key, permission, receiver),
 		pcm: (key, receiver, permission) => bind(key, permission, undefined, receiver),
 	};
+	function hold() {
+		const source = monitor,
+			renderer = driver,
+			voice = duplex;
+		if (!source || !renderer || !voice || !valid() || !active || active.aborted) {
+			diag("audio.hold.unavailable");
+			return false;
+		}
+		const life = new AbortController();
+		const signal = AbortSignal.any([life.signal, active]);
+		let session: ReturnType<typeof voice.quarantine>;
+		const held = gap.hold({
+			check: () =>
+				valid() &&
+				source === monitor &&
+				renderer === driver &&
+				voice === duplex &&
+				!signal.aborted &&
+				source.check() &&
+				(!session || session.check()),
+			hold() {
+				previews.abort();
+				previews = new AbortController();
+				session = voice.quarantine(signal, () => revoke?.());
+				if (!session) return false;
+				if (!renderer.quarantine(true)) {
+					diag("audio.hold.renderer");
+					return false;
+				}
+				return source.hold();
+			},
+			verify: (signal) => source.verify(signal),
+			release() {
+				if (!renderer.quarantine(false)) throw Error("Lease lost");
+				life.abort();
+				session?.release();
+				source.release();
+			},
+		});
+		diag(held ? "audio.hold.accepted" : "audio.hold.rejected");
+		return held;
+	}
 	return {
 		provider,
 		client,
 		continuity,
-		hold() {
-			const source = monitor,
-				renderer = driver,
-				voice = duplex;
-			if (!source || !renderer || !voice || !valid() || !active || active.aborted) {
-				diag("audio.hold.unavailable");
-				return false;
-			}
-			const life = new AbortController();
-			const signal = AbortSignal.any([life.signal, active]);
-			let session: ReturnType<typeof voice.quarantine>;
-			const held = gap.hold({
-				check: () =>
-					valid() &&
-					source === monitor &&
-					renderer === driver &&
-					voice === duplex &&
-					!signal.aborted &&
-					source.check() &&
-					(!session || session.check()),
-				hold() {
-					previews.abort();
-					previews = new AbortController();
-					session = voice.quarantine(signal, () => revoke?.());
-					if (!session) return false;
-					if (!renderer.quarantine(true)) {
-						diag("audio.hold.renderer");
-						return false;
-					}
-					return source.hold();
-				},
-				verify: () => source.verify(),
-				release() {
-					if (!renderer.quarantine(false)) throw Error("Lease lost");
-					life.abort();
-					session?.release();
-					source.release();
-				},
-			});
-			diag(held ? "audio.hold.accepted" : "audio.hold.rejected");
-			return held;
-		},
+		hold,
+		interrupt: () => gap.interrupt(),
 		reconnect: (fresh: () => Promise<boolean>) => gap.reconnect(fresh),
 		close() {
 			open = false;

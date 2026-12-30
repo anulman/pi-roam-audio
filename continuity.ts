@@ -5,7 +5,7 @@ export interface Continuity {
 export interface Monitor {
 	check(): boolean;
 	hold(): boolean;
-	verify(): Promise<boolean>;
+	verify(signal?: AbortSignal): Promise<boolean>;
 	release(): void;
 }
 export class Quarantine {
@@ -15,7 +15,7 @@ export class Quarantine {
 	#proof?: Monitor;
 	#timer?: ReturnType<typeof setTimeout>;
 	#until = 0;
-	#checking = false;
+	#checking?: AbortController;
 	constructor(end: () => void) {
 		this.#end = end;
 		const self = this;
@@ -37,6 +37,7 @@ export class Quarantine {
 	}
 	close() {
 		if (this.#state === "closed") return;
+		this.interrupt();
 		clearTimeout(this.#timer);
 		this.#state = "closed";
 		this.#proof = undefined;
@@ -57,31 +58,31 @@ export class Quarantine {
 			return false;
 		}
 	}
+	interrupt() {
+		const previous = this.#checking;
+		this.#checking = undefined;
+		previous?.abort();
+	}
 	async reconnect(fresh: () => Promise<boolean>) {
 		const proof = this.#proof;
 		if (!proof || this.#checking) return;
-		this.#checking = true;
+		const check = new AbortController();
+		this.#checking = check;
+		const { signal } = check;
 		try {
-			if (
-				!proof.check() ||
-				!(await fresh()) ||
-				this.#proof !== proof ||
-				!proof.check() ||
-				!(await proof.verify()) ||
-				this.#proof !== proof ||
-				Date.now() >= this.#until ||
-				!proof.check()
-			)
-				return this.#end();
+			const authorized =
+				proof.check() && (await fresh()) && !signal.aborted && proof.check() && (await proof.verify(signal));
+			if (signal.aborted) return;
+			if (!authorized || Date.now() >= this.#until || !proof.check()) return this.#end();
 			clearTimeout(this.#timer);
 			this.#proof = undefined;
-			this.#checking = false;
+			this.#checking = undefined;
 			proof.release();
 			if (this.#state === "closed") return;
 			this.#state = "live";
 			this.#notify();
 		} catch {
-			this.#end();
+			if (!signal.aborted) this.#end();
 		}
 	}
 }

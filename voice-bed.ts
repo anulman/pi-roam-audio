@@ -32,6 +32,7 @@ export function prepareBackground(signal: AbortSignal): OutputLease | undefined 
 	scope.signal.addEventListener("abort", primer.dispose, { once: true });
 	signal.addEventListener("abort", cancel, { signal: scope.signal });
 	return {
+		idle: scope.signal,
 		cancel,
 		attach(context) {
 			output = context;

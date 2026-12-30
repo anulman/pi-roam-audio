@@ -137,6 +137,11 @@ class Transport {
 	}
 	#held = false;
 	quarantine(held: boolean) {
+		const idle = this.#solo?.idle;
+		if (idle && !idle.aborted && !this.#track && this.#policy.idleVoice && !this.#policy.shared) {
+			this.#held = held;
+			return true;
+		}
 		const output = this.#output;
 		if (!output?.shared || !this.#voice?.mutedSession?.() || this.#pending || this.#track?.restoring) return false;
 		if (held) this.#voice.background.stop();
