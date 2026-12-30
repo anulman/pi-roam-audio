@@ -178,3 +178,82 @@ test("a failed native start never replays the previous track", async (t) => {
 	assert.equal(client.snapshot().phase, "error");
 	assert.equal(log.filter((x) => x === "play").length, 2);
 });
+
+for (const action of ["pause", "stop", "revoke", "replace", "success", "other"])
+	test(`owned controls during a pending native switch: ${action}`, async (t) => {
+		const f = await staged(t);
+		const { client, el, handlers, media, target, dispatch, b, log } = f;
+		const old = handlers.get("stop");
+		assert(old);
+		const pending = Promise.withResolvers();
+		el.block = pending.promise;
+		target.advance(b, 1, dispatch);
+		const stop = handlers.get("stop");
+		assert(stop && stop !== old);
+		assert(handlers.has("pause"));
+		assert.equal(media.metadata.title, "b");
+		assert.equal(client.snapshot().phase, "loading");
+		old({});
+		f.action("play");
+		assert.equal(client.snapshot().phase, "loading");
+		const other = { title: "external" };
+		switch (action) {
+			case "pause":
+			case "stop":
+				f.action(action);
+				break;
+			case "revoke":
+				f.grant.abort();
+				break;
+			case "replace":
+				el.block = undefined;
+				assert(play(client, target, "c"));
+				break;
+			case "other":
+				media.metadata = other;
+				stop({});
+				break;
+		}
+		pending.resolve();
+		await new Promise((r) => setImmediate(r));
+		const after = client.snapshot();
+		if (action === "pause") assert.equal(after.phase, "paused");
+		else if (action === "stop" || action === "revoke") assert.equal(after.phase, "idle");
+		else {
+			assert.equal(after.phase, "playing");
+			assert.equal(after.id, action === "replace" ? "c" : "b");
+		}
+		if (action === "other") assert.equal(media.metadata, other);
+		if (action !== "success" && action !== "pause") {
+			stop({});
+			assert.deepEqual(client.snapshot(), after);
+		}
+		assert.equal(log.filter((x) => x === "play").length, action === "replace" ? 3 : 2);
+	});
+test("an unrelated media owner is never replaced during a native switch", async (t) => {
+	const { client, el, media, target, dispatch, b } = await staged(t);
+	const pending = Promise.withResolvers();
+	el.block = pending.promise;
+	const other = { title: "external" };
+	media.metadata = other;
+	target.advance(b, 1, dispatch);
+	assert.equal(client.snapshot().phase, "loading");
+	assert.equal(media.metadata, other);
+	pending.resolve();
+	await new Promise((r) => setImmediate(r));
+	assert.equal(media.metadata, other);
+});
+for (const action of ["pause", "stop", "revoke"])
+	test(`delivered ${action} cancels a switch before the input opens`, async (t) => {
+		const f = await staged(t);
+		const pending = Promise.withResolvers();
+		f.frame.open = () => pending.promise;
+		f.target.advance(f.b, 1, f.dispatch);
+		assert.equal(f.client.snapshot().phase, "loading");
+		if (action === "revoke") f.grant.abort();
+		else f.action(action);
+		pending.resolve("https://example.test/b");
+		await new Promise((r) => setImmediate(r));
+		assert.equal(f.client.snapshot().phase, action === "pause" ? "paused" : "idle");
+		assert.equal(f.log.filter((x) => x === "play").length, 1);
+	});

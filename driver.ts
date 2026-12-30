@@ -359,13 +359,13 @@ class Transport {
 		const event = phases[s.phase];
 		if (event && s.phase !== previous.phase && !(event === "play" && previous.phase === "buffering")) announce(event);
 	}
-	#phase(track: Track, phase: Track["phase"], reason?: string) {
+	#phase(track: Track, phase: Track["phase"], reason?: string, transfer = false) {
 		if (track !== this.#track) return;
 		if (phase !== track.phase) diag(`audio.driver.${phase}`);
 		track.phase = phase;
 		this.#top?.queue?.playing(phase === "playing");
 		track.reason = reason;
-		this.#emit();
+		this.#emit(transfer);
 	}
 	#cancel() {
 		if (this.#frozen) {
@@ -737,7 +737,7 @@ class Transport {
 		this.#output?.element.pause();
 		this.#phase(track, "error", reason);
 	}
-	#play(track: Track, first: boolean) {
+	#play(track: Track, first: boolean, transfer = false) {
 		const output = this.#output;
 		if (
 			this.#held ||
@@ -854,7 +854,7 @@ class Transport {
 			if (!attached && !open) throw Error();
 			const promise = open instanceof Promise ? open.then(start) : start(open);
 			if (open) diag("audio.stream.open");
-			this.#phase(track, "loading", open && !track.items.current.blob ? "opening" : undefined);
+			this.#phase(track, "loading", open && !track.items.current.blob ? "opening" : undefined, transfer);
 			void promise.then(
 				() => {
 					if (this.#pending !== pending) return;
@@ -1066,11 +1066,12 @@ class Transport {
 		const shared = this.#output.shared;
 		if (play && (interrupted(shared?.context) || (shared && shared.context.state !== "running"))) return false;
 		if (first && !visible() && !shared) return false;
-		const takeover = !play && !!this.#track && this.#controls.owns(this.#track.key);
+		const takeover =
+			!!this.#track && (!play || (first && this.#track.phase === "playing")) && this.#controls.owns(this.#track.key);
 		this.#stop(items);
 		const track: Track = { key: {}, items, stream: new AbortController(), position, duration: 0, phase: "paused" };
 		this.#track = track;
-		if (play) return this.#play(track, first);
+		if (play) return this.#play(track, first, takeover);
 		this.#emit(takeover);
 		return true;
 	}
