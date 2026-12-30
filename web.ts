@@ -67,8 +67,17 @@ export default defineFacet((host, self) => {
 							: outputs?.size === 0 && standalone(sources, input[0], input[1]))
 					? sources.find((row) => row.id === client)?.commit
 					: undefined;
-		const epoch = useRef(0);
 		const reconnecting = useRef(false);
+		const epoch = useRef(0);
+		const applied = useRef<number | undefined>(undefined);
+		useLayoutEffect(() => {
+			if (!person || !revision || !providers || !clients) return;
+			if (!connected) reconnecting.current = true;
+			return () => {
+				epoch.current++;
+			};
+		}, [person, revision, providers, clients, connected]);
+
 		useLayoutEffect(() => {
 			if (person) return () => devices.reset();
 		}, [person]);
@@ -82,13 +91,13 @@ export default defineFacet((host, self) => {
 			};
 		}, [person, revision]);
 		useLayoutEffect(() => {
-			const token = ++epoch.current;
-			if (!person || !revision || !remote || !sources) return;
+			const token = epoch.current;
+			if (!person || !revision || !remote || !sources || applied.current === token) return;
+			applied.current = token;
 			const allowed = () =>
 				page.usableRegistry(AudioProviders)?.value === providers &&
 				page.usableRegistry(AudioClients)?.value === clients;
 			if (!connected) {
-				reconnecting.current = true;
 				routes.hold();
 				return;
 			}
