@@ -2,12 +2,20 @@ import type { Driver } from "./driver-contract.ts";
 import { position } from "./session-clock.ts";
 import type { Listener, Report, TransportView } from "./transport-contract.ts";
 
-export function listeners(driver: Pick<Driver, "snapshot" | "dispatch" | "continueAfterGap">, live: () => boolean) {
+export function listeners(
+	driver: Pick<Driver, "snapshot" | "dispatch" | "continueAfterGap"> & { switchFrom(): object | undefined },
+	live: () => boolean,
+) {
 	let owner: Listener | undefined;
-	return (initial: TransportView): Listener | undefined => {
-		if (owner || !live()) return;
-		const { guard, barrier } = initial;
-		const previous = driver.snapshot().rate ?? 1;
+	let candidate: Listener | undefined;
+	let previous = 1;
+	return (initial: TransportView, prior?: Listener): Listener | undefined => {
+		if (owner !== prior || candidate || !live()) return;
+		const origin = prior?.active ? driver.switchFrom() : undefined;
+		const from = prior?.tab;
+		if (prior && !origin) return;
+		if (!prior) previous = driver.snapshot().rate ?? 1;
+		const { guard, barrier, revision } = initial;
 		let key = initial.key,
 			epoch = initial.epoch;
 		let lease: string | undefined;
@@ -33,25 +41,40 @@ export function listeners(driver: Pick<Driver, "snapshot" | "dispatch" | "contin
 				issued = undefined;
 			},
 			release() {
+				if (candidate === listener) candidate = undefined;
 				if (owner !== listener) return;
+				candidate = undefined;
 				owner = undefined;
 				if (driver.snapshot().rate !== previous) driver.dispatch({ type: "rate", rate: previous });
 			},
 			rejected(report) {
-				if (issued !== report) return false;
+				if ((owner !== listener && candidate !== listener) || issued !== report) return false;
 				issued = undefined;
 				return report.op !== "ended";
 			},
 			advance(view, now, source) {
-				if (owner !== listener || !live()) return;
+				const staged = candidate === listener;
+				if ((!staged && owner !== listener) || !live()) return;
 				const leave = (message?: string) => {
 					this.release();
 					source.leave(message);
 					return undefined;
 				};
 				if (view.guard !== guard || view.barrier !== barrier || (lease && view.lease !== lease)) return leave();
+				if (
+					staged &&
+					(!owner?.active ||
+						owner.tab !== from ||
+						driver.switchFrom() !== origin ||
+						view.key !== key ||
+						view.revision !== revision ||
+						view.epoch !== epoch)
+				)
+					return leave("Switch canceled. Play here to try again.");
 				if (issued && issued.seq > view.seq && issued.epoch === view.epoch && issued.revision === view.revision)
 					return;
+				if (staged && lease && (view.local !== "buffering" || issued?.op !== "join" || issued.seq !== view.seq))
+					return leave();
 				issued = undefined;
 				const request = (op: Report["op"], fields?: Pick<Report, "barrier" | "guard" | "duration">) => {
 					issued = {
@@ -74,6 +97,10 @@ export function listeners(driver: Pick<Driver, "snapshot" | "dispatch" | "contin
 					return request("join", { guard, barrier });
 				}
 				if (view.local === "paused") return leave();
+				if (staged) {
+					candidate = undefined;
+					owner = listener;
+				}
 				const pos = position(view, view.duration, now) / 1000;
 				const seek = epoch !== view.epoch || phase === "rejoining";
 				const start = phase === "joining" || key !== view.key || (seek && before.phase === "ended");
@@ -81,13 +108,15 @@ export function listeners(driver: Pick<Driver, "snapshot" | "dispatch" | "contin
 				phase = "playing";
 				key = view.key;
 				epoch = view.epoch;
-				if ((before.rate ?? 1) !== view.rate && !driver.dispatch({ type: "rate", rate: view.rate }))
-					return leave("Playback speed unavailable.");
+				const applyRate = () =>
+					(before.rate ?? 1) === view.rate || driver.dispatch({ type: "rate", rate: view.rate });
+				if (!staged && !applyRate()) return leave("Playback speed unavailable.");
 				if (start || seek) align = true;
 				if (start) {
 					if (!source.start(pos)) return leave("Could not start this track. Tap Play here to retry.");
 				} else if (recover && before.phase === "buffering" && before.id) driver.continueAfterGap?.(before.id);
 				if (!this.active) return;
+				if (staged && !applyRate()) return leave("Playback speed unavailable.");
 				const snap = driver.snapshot();
 				switch (snap.phase) {
 					case "loading":
@@ -115,7 +144,8 @@ export function listeners(driver: Pick<Driver, "snapshot" | "dispatch" | "contin
 				}
 			},
 		};
-		owner = listener;
+		if (prior) candidate = listener;
+		else owner = listener;
 		return listener;
 	};
 }

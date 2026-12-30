@@ -41,7 +41,7 @@ type Track = {
 	stream: AbortController;
 	phase: Exclude<Snapshot["phase"], "idle" | "buffering">;
 	reason?: string;
-	started?: boolean;
+	started?: AbortSignal;
 	restoring?: boolean;
 	native?: boolean;
 	position: number;
@@ -87,6 +87,7 @@ export function createDriver(
 	const player = new Transport(signal, current, mix, top, devices);
 	const client = Object.assign(player.events, {
 		position,
+		acceptsFlac,
 		listen: listeners(player, () => !signal.aborted && current()),
 		...(devices
 			? {
@@ -143,6 +144,33 @@ class Transport {
 		);
 		signal.addEventListener("abort", () => top?.dispose(), { once: true });
 		window.addEventListener("pagehide", () => top?.dispose(), { signal, once: true });
+	}
+	switchFrom() {
+		const track = this.#track,
+			output = this.#output;
+		if (
+			!track?.started ||
+			track.phase !== "playing" ||
+			track.stream.signal.aborted ||
+			!output ||
+			this.#held ||
+			this.#frozen ||
+			!this.#live() ||
+			!visible() ||
+			systemPaused()
+		)
+			return;
+		const { element, shared } = output;
+		if (
+			element.paused ||
+			element.ended ||
+			element.error ||
+			!supportedRate(element.playbackRate) ||
+			(shared && shared.context.state !== "running") ||
+			track.items.current.available?.() === false
+		)
+			return;
+		return track.started;
 	}
 	#rate = 1;
 	#setRate(element: HTMLAudioElement, rate: number) {
@@ -841,7 +869,7 @@ class Transport {
 					}
 					this.#pending = undefined;
 					track.restoring = false;
-					track.started = true;
+					track.started = signal;
 					this.#phase(track, "playing");
 				},
 				(error) => {
