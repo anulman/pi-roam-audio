@@ -8,15 +8,20 @@ import { choose, matches, type Owner, save, take } from "./restore.ts";
 
 export function installRestore(host: FacetHost<PiRoamPrincipal>, self: FacetSelf, hub: DeviceHub) {
 	let pending: ReturnType<typeof take>;
-	const owners = new Set<Owner>();
+	const owners = new Map<Owner, () => void>();
+	const redraw = () => {
+		for (const notify of owners.values()) notify();
+	};
 	const clear = () => {
+		if (!pending) return;
 		pending = undefined;
+		redraw();
 	};
 	const leave = (e: PageTransitionEvent) => {
 		if (e.persisted) return;
 		const active = hub.activeVoice();
-		const person = owners.values().next().value?.person;
-		const scopes = active && person ? [{ ...active, person }] : owners;
+		const person = owners.keys().next().value?.person;
+		const scopes = active && person ? [{ ...active, person }] : owners.keys();
 		save(choose(scopes, (owner) => hub.checkpoint(owner)));
 	};
 	contribute(host, audio.id("refresh-intent"), (life) => {
@@ -45,13 +50,15 @@ export function installRestore(host: FacetHost<PiRoamPrincipal>, self: FacetSelf
 		useLayoutEffect(() => {
 			if (!person || !session || conversation === undefined || !connected) return;
 			const owner = { person, session, conversation };
-			if (pending && pending.person !== person) pending = undefined;
-			owners.add(owner);
+			if (pending && pending.person !== person) clear();
+			const refresh = () => render((v) => v + 1);
+			owners.set(owner, refresh);
 			const update = () => {
 				if (!pending) return;
-				if (pending.voice && hub.snapshot(owner).voice === "starting")
+				if (pending.voice && hub.snapshot(owner).voice === "starting") {
 					pending = pending.music ? { ...pending, voice: undefined } : undefined;
-				render((v) => v + 1);
+					redraw();
+				} else if (matches(pending, owner)) refresh();
 			};
 			const unsubscribe = queue?.subscribe(update);
 			hub.addEventListener("change", update);
@@ -60,7 +67,7 @@ export function installRestore(host: FacetHost<PiRoamPrincipal>, self: FacetSelf
 				owners.delete(owner);
 				if (pending && matches(pending, owner))
 					queueMicrotask(() => {
-						if (pending && matches(pending, owner) && ![...owners].some((other) => matches(other, owner)))
+						if (pending && matches(pending, owner) && ![...owners.keys()].some((other) => matches(other, owner)))
 							pending = undefined;
 					});
 				hub.removeEventListener("change", update);
@@ -91,10 +98,7 @@ export function installRestore(host: FacetHost<PiRoamPrincipal>, self: FacetSelf
 		]
 			.filter(Boolean)
 			.join(" and ");
-		function dismiss() {
-			clear();
-			render((v) => v + 1);
-		}
+
 		return (
 			<div data-audio-restore="" style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
 				<span style={{ flexBasis: "100%" }}>{label}</span>
@@ -106,7 +110,7 @@ export function installRestore(host: FacetHost<PiRoamPrincipal>, self: FacetSelf
 					onClick={({ nativeEvent: e }) => {
 						if (!e.isTrusted || !e.currentTarget || document.visibilityState !== "visible" || pending !== item)
 							return;
-						dismiss();
+						clear();
 						const failed = [];
 						if (item.music && !play?.(e)) failed.push("Music");
 						if (item.voice && !start?.(e)) failed.push("Voice");
@@ -115,7 +119,7 @@ export function installRestore(host: FacetHost<PiRoamPrincipal>, self: FacetSelf
 				>
 					Restore
 				</button>
-				<button style={button} type="button" data-dismiss="" onClick={dismiss}>
+				<button style={button} type="button" data-dismiss="" onClick={clear}>
 					Dismiss
 				</button>
 			</div>
