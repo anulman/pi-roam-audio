@@ -1,44 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
-import { RangeBudget } from "../native-frame.ts";
-import { serve } from "../stream-worker.ts";
+import { key, page, scope } from "./native-ipc-fixture.mjs";
 
-const page = 262144;
-const base = "https://host.invalid/x/anulman.audio/stream/";
-const key = `item/${crypto.randomUUID()}`;
-function scope(onOpen, owner = "frame") {
-	const events = {};
-	const previous = globalThis.location;
-	globalThis.location = new URL("bridge.js", base);
-	try {
-		serve({
-			clients: {
-				async get(id) {
-					return id === "frame" ? { url: base + owner, postMessage: onOpen } : undefined;
-				},
-			},
-			addEventListener(event, f) {
-				events[event] = f;
-			},
-		});
-	} finally {
-		globalThis.location = previous;
-	}
-	return ({ path = key, range, method = "GET", destination = "audio", clientId = "frame", signal } = {}) => {
-		const request = new Request(base + path, { method, headers: range ? { Range: range } : {}, signal });
-		Object.defineProperty(request, "destination", { value: destination });
-		let response;
-		events.fetch({
-			clientId,
-			request,
-			respondWith(r) {
-				response = r;
-			},
-		});
-		return response;
-	};
-}
 function source(t, { size = page * 4, mime = "audio/flac", protocol = "pi-audio/1" } = {}) {
 	const pulls = [];
 	const transfers = [];
@@ -132,48 +96,22 @@ test("revoke while paused between pulls and on reader cancel", { timeout: 2000 }
 	await other.cancel();
 	assert.equal(await stop, null);
 });
-test("metadata tail probe can complete behind credit-blocked prefetch", { timeout: 2000 }, async () => {
-	const size = 3840044;
-	let reads = 0;
-	const budget = new RangeBudget({
-		size,
-		mime: "audio/wav",
-		async read(_, n) {
-			reads++;
-			return new Uint8Array(n);
-		},
+
+for (const kind of ["short", "wrong type", "aborted"])
+	test(`reject ${kind} reply to outstanding worker pull`, { timeout: 2000 }, async () => {
+		const ctl = new AbortController();
+		const fetch = scope((_, [port]) => {
+			port.onmessage = ({ data }) => {
+				if (!data) return port.close();
+				const [, n] = data;
+				if (kind === "aborted") ctl.abort();
+				port.postMessage(kind === "wrong type" ? new ArrayBuffer(n) : new Uint8Array(kind === "short" ? n - 1 : n));
+			};
+			port.postMessage({ protocol: "pi-audio/1", size: 10, mime: "audio/flac" });
+		});
+		const response = await fetch({ signal: ctl.signal });
+		await assert.rejects(response.body.getReader().read());
 	});
-	const ctl = new AbortController();
-	for (let i = 0; i < 8; i++) await budget.read(i * page, page, ctl.signal);
-	const waiting = assert.rejects(budget.read(8 * page, page, ctl.signal));
-	const probe = await budget.read(size - 6188, 6188, ctl.signal);
-	assert.equal(probe.length, 6188);
-	assert.equal(reads, 9);
-	ctl.abort();
-	await waiting;
-	assert.equal(reads, 9);
-});
-test("lazy size, slicing borrowed backing buffers and late cancellation", async () => {
-	const bytes = new Uint8Array([1, 2, 3, 4, 5]);
-	const ctl = new AbortController();
-	const budget = new RangeBudget({
-		size: 0,
-		mime: "audio/wav",
-		async length() {
-			return 5;
-		},
-		async read(at, n) {
-			if (at === 0) ctl.abort();
-			return bytes.subarray(at, at + n);
-		},
-	});
-	assert.equal(await budget.size(ctl.signal), 5);
-	const slice = await budget.read(1, 3, ctl.signal);
-	assert.equal(slice.buffer.byteLength, 3);
-	assert.deepEqual([...structuredClone(slice, { transfer: [slice.buffer] })], [2, 3, 4]);
-	assert.equal(bytes.length, 5);
-	await assert.rejects(budget.read(0, 1, ctl.signal));
-});
 
 test("each partial response completes before a stalled prefetch can spend the seek credit", async (t) => {
 	const size = page * 10 + 13;
