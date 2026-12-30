@@ -41,8 +41,13 @@ const model = host({
 						break;
 					case "mute":
 						f.duplex.dispatch({ type: "mute", muted: true });
+						f.release();
+						f.native();
+						f.stale({});
+						assert(f.duplex.muted && !f.duplex.inputRequested, "mute wins over native focus");
+						assert(!f.el.paused && !f.events.includes("input"), "music without input");
 						done = true;
-						break;
+						return;
 				}
 				assert(f.session.type === (done ? "auto" : "play-and-record"), "owned policy lost or survived revocation");
 				if (f.tap.muted || f.session.state === "interrupted") f.stale({});

@@ -1,5 +1,6 @@
+import { session } from "../request.ts";
 import type { VoiceSystem } from "../system.ts";
-import { currentPolicy, HeadsetDuplex, interruptedDuplex, keepDuplex, requestDuplex } from "./duplex.ts";
+import { currentPolicy, HeadsetDuplex, keepDuplex, ownsDuplex, requestDuplex } from "./duplex.ts";
 import type { DuplexClient, DuplexCommand, DuplexDriver } from "./duplex-contract.ts";
 import { DuplexTransition } from "./duplex-transition.ts";
 import { available, HeadsetActivation, observeMicrophone } from "./microphone.ts";
@@ -216,6 +217,50 @@ class Duplex implements DuplexDriver {
 		this.#retained = undefined;
 	}
 
+	#remember(track: MediaStreamTrack, lease: AbortSignal) {
+		const same = currentPolicy();
+		this.#continuity = () => {
+			const room = this.#client.transport();
+			return (
+				this.#running &&
+				!this.#joining &&
+				!lease.aborted &&
+				this.#output.attached() === lease &&
+				room.owner &&
+				room.online &&
+				!room.awaiting &&
+				same() &&
+				this.#tracked === track &&
+				this.#micStream?.getAudioTracks()[0] === track &&
+				track.readyState === "live" &&
+				track.enabled
+			);
+		};
+	}
+
+	#holdInput() {
+		const lease = this.#output.attached();
+		if (!this.#running || this.#muted || !this.#micProcessor || !lease) return;
+		this.#disconnectInput();
+		this.#client.emit({ type: "input-gap" });
+		if (this.#continuity?.()) return;
+		this.#continuity = undefined;
+		if (this.#tracked && this.#restoreAudio && ownsDuplex(this.#restoreAudio)) this.#remember(this.#tracked, lease);
+	}
+
+	readonly #focus = () => {
+		const context = this.#micAudioContext;
+		if (!context || this.#muted || !this.#running) return;
+		const state = session()?.state;
+		if (state === "interrupted" || String(context.state) === "interrupted") this.#holdInput();
+		if (this.#micProcessor || !this.#continuity) return;
+		if (!this.#continuity() || state === "inactive" || context.state === "closed") {
+			this.#continuity = undefined;
+			return this.#releaseDuplex();
+		}
+		if (state === "active" && isRunning(context) && available(this.#tracked)) this.#connectInput();
+	};
+
 	readonly #trackMuted = () => {
 		this.#client.trace()("voice.track-alone.signal");
 		const held = this.#retained;
@@ -224,19 +269,11 @@ class Duplex implements DuplexDriver {
 			held.expectMute = false;
 			return;
 		}
-		if (!this.#restoreAudio) return;
+		if (document.hidden && this.#tracked?.muted && session()?.state === "active") this.#holdInput();
+		this.#focus();
+		if (!this.#restoreAudio || this.#continuity?.()) return;
 		const track = this.#micStream?.getAudioTracks()[0],
 			lease = this.#output.attached();
-		if (
-			!this.#muted &&
-			track?.muted &&
-			track.enabled &&
-			track.readyState === "live" &&
-			interruptedDuplex(this.#restoreAudio)
-		) {
-			const room = this.#client.transport();
-			if (room.owner && room.online && !room.awaiting) return;
-		}
 		if (lease) this.#headset.mute(track, this.#restoreAudio, lease, false);
 		this.#transition.muted(track, lease);
 	};
@@ -256,19 +293,24 @@ class Duplex implements DuplexDriver {
 		this.#restoreAudio = undefined;
 	}
 
+	#tracked?: MediaStreamTrack;
 	#followTrack(stream: MediaStream): void {
 		const track = stream.getAudioTracks()[0];
+		this.#tracked = track;
 		if (!track || track.readyState !== "live" || track.muted || !track.enabled) this.#releaseDuplex();
 		track?.addEventListener("ended", this.#releaseDuplex);
 		track?.addEventListener("mute", this.#trackMuted);
+		track?.addEventListener("unmute", this.#focus);
 	}
 
 	#unfollowTrack(): void {
 		this.#headset.cancel();
 		this.#transition.hidden(false);
-		const track = this.#micStream?.getAudioTracks()[0];
+		const track = this.#tracked;
+		this.#tracked = undefined;
 		track?.removeEventListener("ended", this.#releaseDuplex);
 		track?.removeEventListener("mute", this.#trackMuted);
+		track?.removeEventListener("unmute", this.#focus);
 	}
 
 	#cancelReturn() {
@@ -364,6 +406,7 @@ class Duplex implements DuplexDriver {
 			this.#micSource = source;
 			const processor = context.createScriptProcessor(1024, 1, 1);
 			this.#micProcessor = processor;
+			const handback = authorized ? undefined : this.#continuity;
 			this.#joining = !!authorized;
 			if (authorized) trace("voice.admit.joining");
 			let first = true;
@@ -390,6 +433,7 @@ class Duplex implements DuplexDriver {
 					}
 					this.#endRetention();
 					this.#joining = false;
+					this.#continuity = undefined;
 					authorized = undefined;
 					this.#activation.cancel();
 					this.#deviceMuted = false;
@@ -398,9 +442,18 @@ class Duplex implements DuplexDriver {
 					trace("voice.commit");
 					this.#update();
 				}
-				if (this.#muted || processor !== this.#micProcessor || !available(this.#micStream?.getAudioTracks()[0]))
+				if (
+					this.#muted ||
+					!isRunning(context) ||
+					processor !== this.#micProcessor ||
+					!available(this.#micStream?.getAudioTracks()[0])
+				)
 					return;
 				if (first) {
+					if (handback && (handback !== this.#continuity || !handback() || session()?.state !== "active")) {
+						this.#continuity = undefined;
+						return this.#disconnectInput();
+					}
 					first = false;
 					trace("voice.admit");
 				}
@@ -426,6 +479,14 @@ class Duplex implements DuplexDriver {
 		if (!this.#running) return;
 		if (muted) {
 			this.#activation.cancel();
+			if (this.#continuity?.() && (!this.#micProcessor || this.#output.holding())) {
+				this.#disconnectInput();
+				if (!this.#muted) this.#client.emit({ type: "muted" });
+				this.#muted = true;
+				this.#deviceMuted = headset;
+				this.#update();
+				return;
+			}
 			this.#continuity = undefined;
 			this.#deviceMuted = headset;
 			this.#disconnectInput();
@@ -441,24 +502,7 @@ class Duplex implements DuplexDriver {
 					this.#restorePolicy();
 				} else this.#releaseDuplex();
 			}
-			if (track && lease && !lease.aborted && this.#ready()) {
-				const same = currentPolicy();
-				this.#continuity = () => {
-					const room = this.#client.transport();
-					return (
-						this.#running &&
-						!this.inputRequested &&
-						!lease.aborted &&
-						room.owner &&
-						room.online &&
-						!room.awaiting &&
-						same() &&
-						this.#micStream?.getAudioTracks()[0] === track &&
-						track.readyState === "live" &&
-						track.enabled
-					);
-				};
-			}
+			if (track && lease && !lease.aborted && this.#ready()) this.#remember(track, lease);
 			if (this.#muted) {
 				this.#update();
 				return;
@@ -533,6 +577,8 @@ class Duplex implements DuplexDriver {
 		// mode). Still within the tap's activation where the permission was given before: unlocked now; else the
 		// audio waits for the next tap (`audioBlocked`).
 		this.#playback.unlock();
+		session()?.addEventListener?.("statechange", this.#focus, { signal: this.signal });
+		micAudioContext.addEventListener("statechange", this.#focus, { signal: this.signal });
 		const output = this.#playback.existingContext;
 		if (output)
 			this.#output.attach(
@@ -541,7 +587,10 @@ class Duplex implements DuplexDriver {
 					this.#running && this.muted && this.#playback.existingContext === output
 						? this.#headset.playbackSignal
 						: undefined,
-				() => (this.#continuity?.() ? this.#continuity : undefined),
+				(interrupted) => {
+					if (interrupted) this.#holdInput();
+					return this.#continuity?.() ? this.#continuity : undefined;
+				},
 			);
 
 		this.#log(`local STT started: ${micAudioContext.state}`);
