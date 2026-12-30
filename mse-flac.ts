@@ -73,9 +73,8 @@ class Pages {
 		return buffer;
 	}
 }
-async function header(pages: Pages, signal: AbortSignal) {
-	const bytes = await pages.bytes(0, signal),
-		data = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+function formatOf(bytes: Uint8Array): Format {
+	const data = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
 	valid(data.getUint32(0) === 0x664c6143 && (data.getUint32(4) & 0x7fffffff) === 34);
 	const info = data.getUint32(18),
 		sampleRate = info >>> 12,
@@ -95,7 +94,20 @@ async function header(pages: Pages, signal: AbortSignal) {
 			data.getUint16(8) <= block &&
 			block <= 16384,
 	);
-	const format: Format = { sampleRate, channels, frames, block, depth };
+	return { sampleRate, channels, frames, block, depth };
+}
+export function acceptsFlac(bytes: Uint8Array) {
+	try {
+		const format = formatOf(bytes);
+		new MseGain(format);
+		return true;
+	} catch {
+		return false;
+	}
+}
+async function header(pages: Pages, signal: AbortSignal) {
+	const bytes = await pages.bytes(0, signal),
+		format = formatOf(bytes);
 	let offset = 42,
 		last = bytes[4] & 128;
 	for (let i = 0; !last; i++) {

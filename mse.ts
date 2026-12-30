@@ -123,7 +123,7 @@ export class Playlist extends EventTarget {
 				this.#slots.delete(file);
 			}
 		for (const file of files)
-			if (file && !file.blob && file.mime === "audio/flac" && !this.#slots.has(file))
+			if (file?.size && !file.blob && file.mime === "audio/flac" && !this.#slots.has(file))
 				this.#slots.set(file, new Slot(file));
 		this.playing(this.#playing);
 	}

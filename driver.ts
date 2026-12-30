@@ -5,8 +5,8 @@ import type { DeviceHub } from "./devices.ts";
 import { diag, diagnosticsActive, refill, samplePending } from "./diagnostics.ts";
 import type { Driver, DriverCommand, DriverEventName, Item, Selection, Snapshot } from "./driver-contract.ts";
 import { sessionInterrupted } from "./hold.ts";
-
 import { UnsupportedStream } from "./mse.ts";
+import { acceptsFlac } from "./mse-flac.ts";
 import { PreparedAudio } from "./prime.ts";
 import { liveStart, session, startRequests } from "./request.ts";
 
@@ -39,6 +39,7 @@ type Track = {
 	reason?: string;
 	started?: boolean;
 	restoring?: boolean;
+	native?: boolean;
 	position: number;
 	duration: number;
 };
@@ -154,9 +155,14 @@ class Transport {
 		} else if (!output.element.paused) this.#pause("paused");
 		return true;
 	}
+	#route() {
+		const shared = this.#output?.shared;
+		if (shared && this.#top?.queue?.inline) return shared.gain ? "blob" : "range";
+	}
 	snapshot(): Snapshot {
 		const item = this.#track;
 		const context = this.#output?.shared?.context;
+		const route = this.#voice && this.#route();
 		return Object.freeze({
 			id: item?.items.current.id,
 			phase: item?.phase ?? "idle",
@@ -165,6 +171,7 @@ class Transport {
 			duration: item?.duration ?? 0,
 			seekable: !!item && item.duration > 0 && !item.stream.signal.aborted,
 			prepared: !!this.#voice && this.#live() && context?.state === "running" && !sessionInterrupted(),
+			...(route ? { route } : {}),
 			gain: context?.state === "running" ? this.#output?.shared?.target : undefined,
 		});
 	}
@@ -388,7 +395,8 @@ class Transport {
 				}
 				this.#mix.retain(context, signal);
 				let gain: GainNode | undefined;
-				if (!this.#policy.ranges || !this.#top?.queue?.inline) {
+				const native = this.#track?.native ?? !this.#policy.ranges;
+				if (native || !this.#top?.queue?.inline) {
 					const node = context.createGain();
 					gain = node;
 					const source = context.createMediaElementSource(element);
@@ -639,7 +647,7 @@ class Transport {
 				},
 				{ once: true, signal },
 			);
-			const restore = !element.src && this.#top?.queue && !track.items.current.blob ? track.position : 0;
+			let restore = !element.src && this.#top?.queue && !track.items.current.blob ? track.position : 0;
 			track.restoring = restore > 0;
 			const opening = new AbortController();
 			const abort = () => opening.abort();
@@ -668,21 +676,41 @@ class Transport {
 				return element.play();
 			};
 			signal.addEventListener("abort", abort, { once: true });
+			const lifetime = AbortSignal.any([track.stream.signal, opening.signal]);
+			const item = track.items.current;
+			const load = (resolved?: number | Blob) => {
+				lifetime.throwIfAborted();
+				const native = resolved instanceof Blob;
+				const file = native
+					? { ...item, size: resolved.size, blob: () => resolved }
+					: resolved
+						? { ...item, size: resolved }
+						: item;
+				track.native = !!file.blob;
+				if (track.native) {
+					restore = 0;
+					track.restoring = false;
+				}
+				if (this.#route() && (this.#route() === "blob") !== track.native) throw new UnsupportedStream();
+				return this.#top!.open(
+					file,
+					lifetime,
+					element,
+					() => this.#fail(track, "stream"),
+					(stage) => {
+						if (this.#pending !== pending || this.#track !== track) return;
+						diag(`audio.stream.${stage}`);
+						track.reason = stage;
+						this.#emit();
+					},
+					restore,
+				);
+			};
 			const open = element.src
 				? undefined
-				: this.#top?.open(
-						track.items.current,
-						AbortSignal.any([track.stream.signal, opening.signal]),
-						element,
-						() => this.#fail(track, "stream"),
-						(stage) => {
-							if (this.#pending !== pending || this.#track !== track) return;
-							diag(`audio.stream.${stage}`);
-							track.reason = stage;
-							this.#emit();
-						},
-						restore,
-					);
+				: item.resolve
+					? item.resolve(lifetime, this.#route(), acceptsFlac).then(load)
+					: load();
 			if (!element.src && !open) throw Error();
 			const promise = !open || typeof open === "string" ? start(open) : open.then(start);
 			if (open) diag("audio.stream.open");
@@ -706,8 +734,16 @@ class Transport {
 					track.started = true;
 					this.#phase(track, "playing");
 				},
-				() => {
-					if (this.#pending === pending) this.#fail(track, "denied");
+				(error) => {
+					if (this.#pending === pending)
+						this.#fail(
+							track,
+							error instanceof UnsupportedStream
+								? "unsupported"
+								: item.resolve && !element.src
+									? "stream"
+									: "denied",
+						);
 				},
 			);
 			return true;
@@ -870,6 +906,8 @@ class Transport {
 		if (
 			this.#held ||
 			!valid(items.current) ||
+			(this.#route() === "range" && !!items.current.blob) ||
+			(this.#route() === "blob" && items.current.rangeOnly) ||
 			items.current.available?.() === false ||
 			!this.#top ||
 			!Number.isFinite(position) ||
@@ -1017,7 +1055,7 @@ function valid(item: Item) {
 		typeof item.mime === "string" &&
 		Number.isSafeInteger(item.size) &&
 		item.size >= 0 &&
-		(item.size !== 0 || typeof item.length === "function") &&
+		(item.size !== 0 || typeof item.length === "function" || typeof item.resolve === "function") &&
 		typeof item.read === "function"
 	);
 }

@@ -127,3 +127,21 @@ test("Voice retains the managed queue target when joining and leaving music", ()
 		assert.deepEqual(queue.policy, { ahead: 0.34, refill: 0.27 });
 	}
 });
+
+test("skip lazy neighbors until selected", async (t) => {
+	const f = manager(t);
+	let calls = 0;
+	f.file.size = 0;
+	f.file.resolve = async () => {
+		calls++;
+		return 1024;
+	};
+	f.file.read = async () => {
+		calls++;
+		throw Error("unexpected");
+	};
+	f.queue.select({ current: { mime: "audio/wav" }, next: f.file });
+	f.queue.playing(true);
+	await new Promise((r) => setImmediate(r));
+	assert.equal(calls, 0);
+});

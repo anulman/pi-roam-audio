@@ -293,3 +293,81 @@ test("Cancel retires an assigned source while native playback is pending, withou
 	assert.equal(opens.length, 2);
 	f.grant.abort();
 });
+
+test("a server format switch after Voice leaves can select a new native output", async () => {
+	const f = setup();
+	f.frame.queue = Object.assign(new EventTarget(), {
+		inline: true,
+		voice() {},
+		level() {},
+		playing() {},
+		select() {},
+	});
+	f.client.dispatch({ ...f.settings, ranges: true });
+	const lease = f.begin();
+	lease.attach(f.ctx);
+	await new Promise((r) => setImmediate(r));
+	assert.equal(f.play(), true);
+	await new Promise((r) => setImmediate(r));
+	assert.equal(f.client.snapshot().route, "range");
+	const start = () =>
+		f.client.dispatch({
+			type: "play",
+			selection: {
+				current: {
+					id: "native",
+					size: 1,
+					title: "native",
+					mime: "audio/wav",
+					read() {},
+					blob: () => new Blob(["x"]),
+				},
+			},
+		});
+	assert.equal(start(), false);
+	assert.equal(f.client.snapshot().phase, "playing");
+	lease.cancel();
+	assert.equal(f.client.snapshot().route, undefined);
+	assert.equal(f.client.snapshot().phase, "playing");
+	f.client.dispatch({ type: "stop" });
+	assert.ok(start());
+	await new Promise((r) => setImmediate(r));
+	assert.equal(f.client.snapshot().phase, "playing");
+	f.grant.abort();
+});
+
+test("native Next cannot replace playing music with a range-only track on a retained native output", async () => {
+	const f = setup();
+	f.frame.queue = Object.assign(new EventTarget(), {
+		inline: true,
+		voice() {},
+		level() {},
+		playing() {},
+		select() {},
+	});
+	const current = { id: "a", title: "A", mime: "audio/wav", size: 1, blob: () => new Blob(["x"]), read() {} };
+	const next = {
+		id: "b",
+		title: "B",
+		mime: "audio/flac",
+		size: 0,
+		rangeOnly: true,
+		resolve() {
+			throw Error("must not request");
+		},
+		read() {},
+	};
+	const lease = f.begin();
+	lease.attach(f.ctx);
+	await new Promise((r) => setImmediate(r));
+	assert.ok(f.client.dispatch({ type: "play", selection: { current, next } }));
+	await new Promise((r) => setImmediate(r));
+	assert.equal(f.client.snapshot().route, "blob");
+	for (const step of ["voice", "retained"]) {
+		if (step === "retained") lease.cancel();
+		f.action("nexttrack");
+		assert.equal(f.client.snapshot().id, "a");
+		assert.equal(f.client.snapshot().phase, "playing");
+	}
+	f.grant.abort();
+});
