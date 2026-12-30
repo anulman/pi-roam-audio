@@ -1,7 +1,8 @@
-import type { MediaFile } from "./driver-contract.ts";
+import { beginRefill, refill } from "./diagnostics.ts";
+import type { MediaFile, ReadPurpose } from "./driver-contract.ts";
 export const page = 256 * 1024;
 export type Chunk = Uint8Array<ArrayBuffer>;
-export function raw(file: MediaFile, offset: number, signal: AbortSignal) {
+export function raw(file: MediaFile, offset: number, signal: AbortSignal, purpose: ReadPurpose = "current") {
 	const stop = new AbortController();
 	const running = AbortSignal.any([stop.signal, signal]);
 	const stream = new ReadableStream<Chunk>(
@@ -10,10 +11,18 @@ export function raw(file: MediaFile, offset: number, signal: AbortSignal) {
 				running.throwIfAborted();
 				const length = Math.min(page, file.size - offset);
 				if (length <= 0) return controller.close();
-				const bytes = await file.read(offset, length, running);
-				running.throwIfAborted();
-				if (bytes.byteLength !== length) throw Error("Short provider range");
-				controller.enqueue(bytes);
+				const finish = beginRefill(`audio.pending.${purpose}`, running);
+				refill(`audio.read.${purpose}`);
+				try {
+					const bytes = await file.read(offset, length, running, purpose);
+					running.throwIfAborted();
+					if (bytes.byteLength !== length) throw Error("Short provider range");
+					controller.enqueue(bytes);
+					finish?.(`audio.read.${purpose}-ok`, purpose === "warm" ? undefined : "audio.more.read");
+				} catch (error) {
+					finish?.(`audio.read.${purpose}-${running.aborted ? "abort" : "failed"}`);
+					throw error;
+				}
 				offset += length;
 				if (offset === file.size) controller.close();
 			},

@@ -1,7 +1,7 @@
 import type { OutputLease } from "./contract.web.ts";
 import { NativeControls } from "./controls.ts";
 import type { DeviceHub } from "./devices.ts";
-import { diag, diagnosticsActive } from "./diagnostics.ts";
+import { diag, diagnosticsActive, refill, samplePending } from "./diagnostics.ts";
 import type { Driver, DriverCommand, DriverEventName, Item, Selection, Snapshot } from "./driver-contract.ts";
 import { sessionInterrupted } from "./hold.ts";
 
@@ -245,6 +245,7 @@ class Transport {
 		const track = this.#track;
 		const el = this.#output?.element;
 		if (!el || track?.phase !== "playing" || el.paused || el.seeking || track.stream.signal.aborted) return;
+		samplePending();
 		if (el.playbackRate === 0) return diag("audio.clock.rate-zero");
 		if (el.currentTime > track.position) return diag("audio.clock.ahead-of-snapshot");
 		const ranges = el.buffered;
@@ -691,9 +692,17 @@ class Transport {
 			{ signal: track.stream.signal },
 		);
 		on("timeupdate", () => {
-			if (!advanced && track.phase === "playing" && !element.seeking && element.currentTime > track.position) {
-				advanced = true;
-				diag("audio.clock.tick");
+			if (
+				(!advanced || diagnosticsActive()) &&
+				track.phase === "playing" &&
+				!element.seeking &&
+				element.currentTime > track.position
+			) {
+				if (advanced) refill("audio.more.progress");
+				else {
+					advanced = true;
+					diag("audio.clock.tick");
+				}
 			}
 			progress();
 		});

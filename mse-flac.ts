@@ -1,3 +1,4 @@
+import { refill } from "./diagnostics.ts";
 import type { MediaFile } from "./driver-contract.ts";
 import { FlacError, type Format, frame, Incomplete, valid } from "./mse-frame.ts";
 import { MseGain } from "./mse-gain.ts";
@@ -8,6 +9,7 @@ const maxMetadata = 8 * 1024 * 1024;
 type Point = { first: number; offset: number };
 class Pages {
 	readonly file: MediaFile;
+	purpose?: "current" | "prefetch";
 	#cache = new Map<number, Chunk>();
 	#reader?: { signal: AbortSignal; offset: number; source: ReturnType<typeof raw> };
 	constructor(file: MediaFile, head: Chunk) {
@@ -18,11 +20,19 @@ class Pages {
 		signal.throwIfAborted();
 		valid(offset >= 0 && offset < this.file.size);
 		const hit = this.#cache.get(offset);
-		if (hit) return hit;
+		if (hit) {
+			if (this.purpose) refill("audio.decode.cache");
+			return hit;
+		}
+		refill("audio.decode.miss");
 		let reader = this.#reader;
 		if (!reader || reader.offset !== offset || reader.signal !== signal) {
 			void reader?.source.cancel().catch(() => {});
-			reader = this.#reader = { signal, offset, source: raw(this.file, offset, signal) };
+			reader = this.#reader = {
+				signal,
+				offset,
+				source: raw(this.file, offset, signal, this.purpose),
+			};
 		}
 		const packet = await reader.source.read();
 		signal.throwIfAborted();
@@ -124,6 +134,7 @@ export async function openFlac(file: MediaFile, head: Chunk, signal: AbortSignal
 	valid(Number.isSafeInteger(file.size) && file.size >= 42);
 	const pages = new Pages(file, head);
 	const { offset, format } = await header(pages, signal);
+	pages.purpose = level ? "prefetch" : "current";
 	const { sampleRate: rate, frames, channels, depth } = format;
 	const beginning = { offset, first: 0 };
 	let cursor = beginning;
@@ -135,11 +146,13 @@ export async function openFlac(file: MediaFile, head: Chunk, signal: AbortSignal
 	function predecode(at: number) {
 		const local = new AbortController();
 		const stop = AbortSignal.any([signal, local.signal]);
+
 		let index: Point | undefined;
 		const stream = new ReadableStream<ReturnType<typeof frame>>(
 			{
 				async pull(controller) {
 					stop.throwIfAborted();
+					refill("audio.decode.pull");
 					index ??= await seek(pages, format, at, cursor.first <= at ? cursor : beginning, stop);
 					let f: ReturnType<typeof frame>;
 					const floor = index.offset;
@@ -152,6 +165,7 @@ export async function openFlac(file: MediaFile, head: Chunk, signal: AbortSignal
 						valid((index.first === frames) === (index.offset === file.size));
 					} while (index.first <= at);
 					controller.enqueue(f);
+					refill("audio.decode.queued");
 					if (index.first === frames) controller.close();
 				},
 				cancel() {
@@ -174,7 +188,7 @@ export async function openFlac(file: MediaFile, head: Chunk, signal: AbortSignal
 		reset() {
 			paused();
 		},
-		async segment(seconds: number, stop: AbortSignal) {
+		async segment(seconds: number, stop: AbortSignal, refilling = false) {
 			const at = Math.min(frames - 1, Math.round(seconds * rate));
 			valid(Number.isSafeInteger(at) && at >= 0);
 			if (gain && level) {
@@ -184,7 +198,9 @@ export async function openFlac(file: MediaFile, head: Chunk, signal: AbortSignal
 					paused();
 					loaded = predecode(at);
 				}
+				if (refilling && active && at < active.start + active.count) refill("audio.decode.reuse");
 				while (!active || at >= active.start + active.count) {
+					if (refilling) refill("audio.decode.read");
 					const packet = await loaded.read();
 					stop.throwIfAborted();
 					valid(!packet.done);

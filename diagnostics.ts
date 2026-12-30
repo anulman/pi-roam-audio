@@ -1,4 +1,70 @@
 export const diagnosticCodes = Object.freeze([
+	"audio.wake.startstreaming",
+	"audio.wake.endstreaming",
+	"audio.wake.cue",
+	"audio.wake.timeupdate",
+	"audio.wake.waiting",
+	"audio.wake.seeked",
+	"audio.wake.playing",
+	"audio.pump.run",
+	"audio.pump.busy",
+	"audio.pump.full",
+	"audio.pump.paused",
+	"audio.pump.seek",
+	"audio.pump.aborted",
+	"audio.pump.failed",
+	"audio.pump.ended",
+	"audio.pump.queued",
+	"audio.segment.need",
+	"audio.segment.ready",
+	"audio.decode.pull",
+	"audio.decode.queued",
+	"audio.decode.read",
+	"audio.decode.reuse",
+	"audio.decode.cache",
+	"audio.decode.miss",
+	"audio.read.current",
+	"audio.read.current-ok",
+	"audio.read.current-abort",
+	"audio.read.current-failed",
+	"audio.read.prefetch",
+	"audio.read.prefetch-ok",
+	"audio.read.prefetch-abort",
+	"audio.read.prefetch-failed",
+	"audio.read.warm",
+	"audio.read.warm-ok",
+	"audio.read.warm-abort",
+	"audio.read.warm-failed",
+	"audio.append.request",
+	"audio.append.done",
+	"audio.append.failed",
+	"audio.append.aborted",
+	"audio.append.quota",
+	"audio.append.superseded",
+	"audio.cover.gap",
+	"audio.cover.empty",
+	"audio.cover.covered",
+	"audio.cover.current",
+	"audio.cover.no-data",
+	"audio.after.cue",
+	"audio.after.full",
+	"audio.after.need",
+	"audio.cover.future",
+	"audio.pending.segment",
+	"audio.pending.append",
+	"audio.pending.prefetch",
+	"audio.pending.current",
+	"audio.pending.warm",
+	"audio.more.append",
+	"audio.more.read",
+	"audio.more.progress",
+	"audio.after.wait",
+	"audio.after.submitted",
+	"audio.after.advanced",
+	"audio.after.stayed",
+	"audio.slot.promoted",
+	"audio.slot.waiting",
+
 	"audio.controls.backward",
 	"audio.controls.claim.child",
 	"audio.controls.claim.top",
@@ -102,10 +168,10 @@ export function isDiagnosticCode(value: unknown): value is Code {
 	return typeof value === "string" && known.has(value);
 }
 type Sink = (code: Code) => void;
-let active: { sink: Sink; signal: AbortSignal } | undefined;
+let active: { sink: Sink; signal: AbortSignal; seen: Map<Code, number>; pending: Set<Pending> } | undefined;
 export function bindDiagnosticSink(sink: Sink, signal: AbortSignal) {
 	if (active || signal.aborted) return false;
-	const subscription = { sink, signal };
+	const subscription = { sink, signal, seen: new Map<Code, number>(), pending: new Set<Pending>() };
 	signal.addEventListener(
 		"abort",
 		() => {
@@ -122,6 +188,9 @@ function deliver(subscription: typeof active, code: Code) {
 		subscription.sink(code);
 	} catch {}
 }
+export function diagnosticScope() {
+	return active?.signal;
+}
 export function diagnosticsActive() {
 	return !!active && !active.signal.aborted;
 }
@@ -131,4 +200,42 @@ export function diag(code: Code) {
 export function captureDiagnostics(): Sink {
 	const subscription = active;
 	return (code) => deliver(subscription, code);
+}
+
+export function refill(code: Code, repeat?: Code) {
+	const target = active;
+	if (!target || target.signal.aborted) return;
+	const now = performance.now();
+	const last = target.seen.get(code);
+	const interval =
+		code.startsWith("audio.after.") ||
+		code.startsWith("audio.pending.") ||
+		code.startsWith("audio.cover.") ||
+		code === "audio.more.progress"
+			? 30_000
+			: 180_000;
+	if (last === undefined || now - last >= interval) {
+		target.seen.set(code, now);
+		deliver(target, code);
+	} else if (repeat && now - (target.seen.get(repeat) ?? -Infinity) >= 30_000) {
+		target.seen.set(repeat, now);
+		deliver(target, repeat);
+	}
+}
+
+type Pending = { stage: Extract<Code, `audio.pending.${string}`>; signal: AbortSignal };
+export function beginRefill(stage: Pending["stage"], signal: AbortSignal) {
+	const capture = active;
+	if (!capture || capture.signal.aborted) return;
+	for (const prior of capture.pending) if (prior.signal.aborted) capture.pending.delete(prior);
+	const op = { stage, signal };
+	capture.pending.add(op);
+	return (code?: Code, repeat?: Code) => {
+		capture.pending.delete(op);
+		if (code && capture === active) refill(code, repeat);
+	};
+}
+export function samplePending() {
+	if (!active) return;
+	for (const op of active.pending) if (!op.signal.aborted) refill(op.stage);
 }

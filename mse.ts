@@ -1,4 +1,4 @@
-import { diag } from "./diagnostics.ts";
+import { beginRefill, diag, diagnosticScope, refill as trace } from "./diagnostics.ts";
 import type { MediaFile, Selection } from "./driver-contract.ts";
 import { openFlac } from "./mse-flac.ts";
 import { type Chunk, raw } from "./mse-read.ts";
@@ -21,8 +21,8 @@ class Slot {
 	constructor(file: MediaFile) {
 		this.file = file;
 	}
-	async #head(signal: AbortSignal) {
-		const reader = raw(this.file, 0, signal);
+	async #head(signal: AbortSignal, warm = false) {
+		const reader = raw(this.file, 0, signal, warm ? "warm" : "current");
 		try {
 			const result = await reader.read();
 			signal.throwIfAborted();
@@ -39,7 +39,7 @@ class Slot {
 		const warm = new AbortController();
 		this.#warm = warm;
 		const signal = AbortSignal.any([warm.signal, this.live.signal]);
-		const attempt = this.#head(signal);
+		const attempt = this.#head(signal, true);
 		this.#initial = attempt;
 		void attempt
 			.catch(() => {})
@@ -58,6 +58,7 @@ class Slot {
 	async promote(signal: AbortSignal, level?: () => number) {
 		const previous = this.#initial;
 		if (previous) {
+			trace("audio.slot.waiting");
 			const warm = this.#warm;
 			const cancel = () => {
 				if (this.#warm === warm) this.park();
@@ -70,6 +71,7 @@ class Slot {
 			}
 		}
 		signal.throwIfAborted();
+		if (this.#first) trace("audio.slot.promoted");
 		return openFlac(this.file, this.#first ?? (await this.#head(signal)), signal, level);
 	}
 }
@@ -190,6 +192,22 @@ function covering(ranges: TimeRanges, time: number) {
 		if (ranges.start(i) <= time + 0.00005 && ranges.end(i) > time) return ranges.end(i);
 	return time;
 }
+function coverage(audio: HTMLAudioElement) {
+	trace(
+		audio.readyState >= 3
+			? "audio.cover.future"
+			: audio.readyState === 2
+				? "audio.cover.current"
+				: "audio.cover.no-data",
+	);
+	const at = audio.currentTime;
+	const ranges = audio.buffered;
+	for (let i = 0; i < ranges.length; i++) {
+		if (ranges.start(i) > at) return trace("audio.cover.gap");
+		if (ranges.end(i) > at) return trace("audio.cover.covered");
+	}
+	trace("audio.cover.empty");
+}
 const cues = new WeakMap<HTMLAudioElement, TextTrack>();
 async function pump(
 	source: MediaSource,
@@ -219,12 +237,19 @@ async function pump(
 	let filled = false;
 	let preroll = false;
 	let entered = false;
+	const waiting = new WeakMap<AbortSignal, number>();
+	const afterWait = () => {
+		const scope = diagnosticScope();
+		return scope && waiting.has(scope);
+	};
 	let published = -1;
 	let consumed = 0;
 	let crossed: VTTCue | undefined;
 	const refill = () => {
 		if (!cue || cue === crossed || cue.track !== cueTrack || audio.seeking || audio.paused || seeking || discard)
 			return;
+		trace("audio.wake.cue");
+		if (afterWait()) trace("audio.after.cue");
 		crossed = cue;
 		consumed = cue.startTime;
 		if (!entered) {
@@ -273,10 +298,14 @@ async function pump(
 					continue;
 				}
 			}
-			if (audio.paused && !priming && !audio.seeking) return;
+			if (audio.paused && !priming && !audio.seeking) {
+				trace("audio.pump.paused");
+				return;
+			}
 			const now = Math.max(0, Math.min(track.duration - 0.0001, Math.max(consumed, audio.currentTime)));
 			const end = covering(buffer.buffered, now);
 			if (end >= track.duration - 0.00005) {
+				trace("audio.pump.ended");
 				if (source.readyState === "open") source.endOfStream();
 				return;
 			}
@@ -289,6 +318,8 @@ async function pump(
 			const ahead = level ? policy.ahead : audio.paused ? 0.6 : 4;
 			if (end - now >= (needPreroll ? directAhead : ahead)) {
 				priming = false;
+				if (filled) trace("audio.pump.full");
+				if (afterWait()) trace("audio.after.full");
 				if (!filled) {
 					filled = true;
 					diag("audio.stream.filled");
@@ -310,21 +341,47 @@ async function pump(
 				return;
 			}
 			if (!submitted) stage("frames");
-			const segment = await track.segment(end, signal);
-			signal.throwIfAborted();
+			const got = beginRefill("audio.pending.segment", signal);
+			if (filled) trace("audio.segment.need");
+			if (afterWait()) trace("audio.after.need");
+			let segment: Awaited<ReturnType<typeof track.segment>>;
+			try {
+				segment = await track.segment(end, signal, filled);
+				signal.throwIfAborted();
+				got?.(filled ? "audio.segment.ready" : undefined);
+			} catch (error) {
+				got?.(signal.aborted ? "audio.pump.aborted" : "audio.pump.failed");
+				throw error;
+			}
 			const ranges = buffer.buffered;
 			if (ranges.length && ranges.start(0) < now - 8) await update(buffer, life, () => buffer.remove(0, now - 4));
 			if (ranges.length && ranges.end(ranges.length - 1) > now + 10)
 				await update(buffer, life, () => buffer.remove(now + 7, Infinity));
 			signal.throwIfAborted();
 			if (!submitted) stage("append");
+			const appended = beginRefill("audio.pending.append", signal);
+			if (filled) trace("audio.append.request");
 			try {
-				await update(buffer, life, () => buffer.appendBuffer(segment.data));
+				try {
+					await update(buffer, life, () => buffer.appendBuffer(segment.data));
+				} catch (error) {
+					if (!(error instanceof DOMException) || error.name !== "QuotaExceededError" || now < 1) throw error;
+					trace("audio.append.quota");
+					await update(buffer, life, () => buffer.remove(0, now - 1));
+					signal.throwIfAborted();
+					await update(buffer, life, () => buffer.appendBuffer(segment.data));
+				}
 			} catch (error) {
-				if (!(error instanceof DOMException) || error.name !== "QuotaExceededError" || now < 1) throw error;
-				await update(buffer, life, () => buffer.remove(0, now - 1));
-				signal.throwIfAborted();
-				await update(buffer, life, () => buffer.appendBuffer(segment.data));
+				appended?.(signal.aborted ? "audio.append.aborted" : "audio.append.failed");
+				throw error;
+			}
+			appended?.(
+				signal.aborted ? "audio.append.superseded" : filled ? "audio.append.done" : undefined,
+				signal.aborted ? undefined : "audio.more.append",
+			);
+			if (!signal.aborted && afterWait()) {
+				trace("audio.after.submitted");
+				coverage(audio);
 			}
 			if (!submitted) {
 				submitted = true;
@@ -339,20 +396,26 @@ async function pump(
 	const wake = () => {
 		if (life.aborted) return;
 		if (task) {
+			trace("audio.pump.busy");
 			dirty = true;
 			return;
 		}
 		dirty = false;
+		if (filled) trace("audio.pump.run");
 		const attempt = new AbortController();
 		task = attempt;
 		const signal = AbortSignal.any([life, attempt.signal]);
 		void run(signal)
 			.catch(() => {
+				trace(signal.aborted ? "audio.pump.aborted" : "audio.pump.failed");
 				if (!signal.aborted) failed();
 			})
 			.finally(() => {
 				task = undefined;
-				if (dirty) wake();
+				if (dirty) {
+					trace("audio.pump.queued");
+					wake();
+				}
 			});
 	};
 	if (level) {
@@ -369,11 +432,37 @@ async function pump(
 			{ signal: life },
 		);
 	}
-	for (const name of ["play", "playing", "waiting", "timeupdate", "seeked"])
-		audio.addEventListener(name, wake, { signal: life });
+	audio.addEventListener("play", wake, { signal: life });
+	for (const name of ["playing", "waiting", "timeupdate", "seeked"] as const)
+		audio.addEventListener(
+			name,
+			() => {
+				const scope = diagnosticScope();
+				if (scope) {
+					trace(`audio.wake.${name}`);
+					if (name === "waiting" && submitted && !audio.seeking) {
+						waiting.set(scope, audio.currentTime);
+						trace("audio.after.wait");
+					} else if (name === "timeupdate" && !audio.seeking) {
+						const at = waiting.get(scope);
+						if (at !== undefined) {
+							if (audio.currentTime > at) {
+								trace("audio.after.advanced");
+								waiting.delete(scope);
+							} else trace("audio.after.stayed");
+						}
+					}
+				}
+				wake();
+			},
+			{ signal: life },
+		);
 	audio.addEventListener(
 		"seeking",
 		() => {
+			trace("audio.pump.seek");
+			const scope = diagnosticScope();
+			if (scope) waiting.delete(scope);
 			seeking = true;
 			track.reset();
 			task?.abort();
@@ -384,11 +473,21 @@ async function pump(
 	audio.addEventListener(
 		"pause",
 		() => {
+			const scope = diagnosticScope();
+			if (scope) waiting.delete(scope);
 			track.reset();
 			task?.abort();
 		},
 		{ signal: life },
 	);
-	source.addEventListener("startstreaming", wake, { signal: life });
+	source.addEventListener(
+		"startstreaming",
+		() => {
+			trace("audio.wake.startstreaming");
+			wake();
+		},
+		{ signal: life },
+	);
+	source.addEventListener("endstreaming", () => trace("audio.wake.endstreaming"), { signal: life });
 	wake();
 }

@@ -135,3 +135,13 @@ For chat-controlled diagnostics, install [Pi Roam PlugDebug](https://github.com/
 `https://github.com/anulman/pi-roam-plugdebug@bd3a0b6f7de96bb0850577329a112dbabaf74afe`
 
 Collection is off by default. Ask the assistant to turn on debug mode, reproduce the issue, then ask it to read the events. The local buffer rolls over after three minutes. Events read into chat may remain in the conversation after collection stops.
+
+### Reading a refill trace
+
+Safari does not call a file reader. The player's pump decides whether to append. `audio.wake.startstreaming` is a Managed Media Source hint; `endstreaming` is observed only. `cue`, `waiting`, `playing`, `timeupdate` and `seeked` are independent ways to wake the pump. `audio.pump.busy` means another run owns it; `queued` means the deferred wake is being serviced. A full, paused or ended pump need not issue a read.
+
+After the initial fill, look for `audio.segment.need` → `ready` and `audio.append.request` → `done` (SourceBuffer updateend). `audio.decode.reuse` uses the current frame; `read` asks the decoded queue. Queue `pull` and `queued` can run ahead of demand. Compressed page `cache` hits need no new download. On a miss, `audio.read.current` is a direct active-track pull, `prefetch` a decoded lookahead pull for that track, and `warm` an adjacent track head. A warmed head may be promoted. `-ok` confirms the requested chunk was enqueued. Providers may use the optional fourth `read` argument to label their own diagnostic events. It carries no access rights.
+
+`audio.after.*` follows native waiting: need, submitted, full, stayed or advanced. `audio.cover.*` samples native readiness and range coverage after a post-wait append. Coverage does not prove clock progress or sound. `audio.pending.*` samples in-flight operations on clock checks. `audio.more.*` indicates repeated work, not a count. A superseded append is not proof that the new seek was served.
+
+These are bounded observations, not a per-request log. Each new refill code appears at most once per three minutes, except post-wait, coverage, pending and repeat markers, which can recur every 30 seconds on activity. The last 96 events are returned per read, so inspect promptly. A missing marker does not prove no activity. No track identifiers, ranges, positions or content are recorded.
