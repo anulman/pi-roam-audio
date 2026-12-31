@@ -8,6 +8,7 @@ import type { Driver, DriverCommand, DriverEventName, Item, Selection, Snapshot 
 import { sessionInterrupted, systemPaused } from "./hold.ts";
 import { UnsupportedStream } from "./mse.ts";
 import { acceptsFlac } from "./mse-flac.ts";
+import { acceptsWave } from "./mse-wave.ts";
 import { PreparedAudio } from "./prime.ts";
 import { supportedRate } from "./rate.ts";
 import { liveStart, session, startRequests } from "./request.ts";
@@ -88,6 +89,7 @@ export function createDriver(
 	const client = Object.assign(player.events, {
 		position,
 		acceptsFlac,
+		acceptsWave,
 		preparedRoute: () => player.preparedRoute(),
 		voiceOutput: () => (continuity && continuity.state !== "live" ? "held" : player.voiceOutput()),
 		listen: listeners(player, () => !signal.aborted && current()),

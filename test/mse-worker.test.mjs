@@ -327,3 +327,21 @@ test("unexpected worker source closure still fails active playback", async (t) =
 	worker.reply({ type: "closed" });
 	assert.deepEqual(events, ["failed"]);
 });
+for (const pcmWave of [false, true])
+	test(`PCM range checks worker capability before attaching: ${pcmWave}`, async (t) => {
+		const { worker, queue, open, current, calls } = fixture(t);
+		current.mime = "audio/wav; codecs=1";
+		assert(queue.supports(current.mime));
+		assert(!queue.supports("audio/wav"));
+		const handle = {};
+		worker.reply({ type: "ready", handle, pcmWave });
+		assert.equal(open(), pcmWave ? handle : "blob:main");
+		await settle();
+		if (!pcmWave) {
+			assert.equal(calls.length, 0);
+			return;
+		}
+		const msg = worker.messages.find((m) => m.type === "head");
+		assert.deepEqual(Object.keys(msg).sort(), ["data", "pcmWave", "size", "type"]);
+		assert.equal(msg.pcmWave, true);
+	});

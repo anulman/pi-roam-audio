@@ -33,11 +33,11 @@ export type Input =
 	| { type: "prepare"; managed: boolean }
 	| { type: "start"; initial: number; inline: boolean; tick: Tick }
 	| { type: "tick"; tick: Tick }
-	| { type: "head"; size: number; data: Chunk }
+	| { type: "head"; pcmWave?: true; size: number; data: Chunk }
 	| { type: "page"; id: number; data?: Chunk }
 	| { type: "silenced" };
 export type Output =
-	| { type: "ready"; handle: MediaSourceHandle }
+	| { type: "ready"; pcmWave?: true; handle: MediaSourceHandle }
 	| { type: "closed" | "error" | "cancel" | "silence" }
 	| { type: "stage"; stage: StreamStage }
 	| { type: "read"; id: number; epoch: number; offset: number; length: number; purpose: ReadPurpose }

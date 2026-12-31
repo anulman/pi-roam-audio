@@ -3,6 +3,7 @@ import type { MediaFile } from "./driver-contract.ts";
 import type { Input, Output, Tick } from "./mse-link.ts";
 import type { Demand, StreamStage } from "./mse-pump.ts";
 import { type Chunk, page } from "./mse-read.ts";
+import { waveMime } from "./mse-wave.ts";
 import { audio as plugin } from "./plugin.ts";
 
 type Slot = { file: MediaFile; header(signal: AbortSignal): Promise<Chunk> };
@@ -78,6 +79,7 @@ export class WorkerStandby {
 	#worker?: Worker;
 	#handle?: MediaSourceHandle;
 	#unsupported = false;
+	#wave = false;
 	clear() {
 		this.#worker?.terminate();
 		this.#worker = undefined;
@@ -101,6 +103,7 @@ export class WorkerStandby {
 			worker.onmessage = ({ data }: MessageEvent<Output>) => {
 				if (this.#worker !== worker) return;
 				if (data.type !== "ready") return fail();
+				this.#wave = data.pcmWave === true;
 				this.#handle = data.handle;
 			};
 			worker.onerror = worker.onmessageerror = () => {
@@ -111,7 +114,8 @@ export class WorkerStandby {
 			fail();
 		}
 	}
-	take() {
+	take(mime: string) {
+		if (mime === waveMime && !this.#wave) return;
 		const worker = this.#worker,
 			handle = this.#handle;
 		if (!worker || !handle) return;
@@ -293,7 +297,13 @@ class StreamWorker {
 		void slot
 			.header(life)
 			.then((data) => {
-				if (available()) send({ type: "head", data: new Uint8Array(data), size: slot.file.size });
+				if (available())
+					send({
+						type: "head",
+						...(slot.file.mime === waveMime ? { pcmWave: true as const } : {}),
+						data: new Uint8Array(data),
+						size: slot.file.size,
+					});
 				else fail();
 			})
 			.catch(fail);

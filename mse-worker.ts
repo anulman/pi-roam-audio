@@ -1,7 +1,7 @@
-import { openFlac } from "./mse-flac.ts";
 import type { Input, Output, Tick } from "./mse-link.ts";
 import { codec, Demand, pump } from "./mse-pump.ts";
 import type { Chunk } from "./mse-read.ts";
+import { openRange, waveMime } from "./mse-wave.ts";
 import { estimate, refillDelay, supportedRate } from "./rate.ts";
 
 const port = globalThis as unknown as Pick<Worker, "onmessage" | "postMessage">;
@@ -36,7 +36,7 @@ function prepare(managed: boolean) {
 		},
 		{ once: true },
 	);
-	send({ type: "ready", handle });
+	send({ type: "ready", handle, pcmWave: true });
 }
 class Clock extends EventTarget {
 	at = 0;
@@ -123,11 +123,11 @@ async function start({ initial, inline, tick }: Extract<Input, { type: "start" }
 			audio: clock,
 			available: () => clock.playbackRate !== 0,
 			async promote() {
-				const { data, size } = await head.promise;
-				return openFlac(
+				const { data, size, pcmWave } = await head.promise;
+				return openRange(
 					{
 						size,
-						mime: "audio/flac",
+						mime: pcmWave ? waveMime : "audio/flac",
 						read(offset, length, signal, purpose = "current") {
 							return new Promise<Chunk>((resolve, reject) => {
 								signal.throwIfAborted();

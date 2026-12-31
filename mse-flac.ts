@@ -7,7 +7,7 @@ import { type Chunk, page, raw } from "./mse-read.ts";
 
 const maxMetadata = 8 * 1024 * 1024;
 type Point = { first: number; offset: number };
-class Pages {
+export class Pages {
 	readonly file: MediaFile;
 	purpose?: "current" | "prefetch";
 	#cache = new Map<number, Chunk>();

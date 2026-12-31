@@ -1,17 +1,19 @@
 import { refill as trace } from "./diagnostics.ts";
 import type { MediaFile, Selection } from "./driver-contract.ts";
-import { openFlac } from "./mse-flac.ts";
 import { nativeCue, silenceStart, WorkerStandby } from "./mse-host.ts";
-
 import { codec, Demand, pump, type StreamStage } from "./mse-pump.ts";
 import { type Chunk, raw } from "./mse-read.ts";
+import { openRange, waveMime } from "./mse-wave.ts";
 
 export type { StreamStage } from "./mse-pump.ts";
 export class UnsupportedStream extends Error {}
 
 const managed = () => (window as Window & { ManagedMediaSource?: typeof MediaSource }).ManagedMediaSource;
+function rangeType(mime: string) {
+	return mime === "audio/flac" || mime === waveMime;
+}
 function engine(mime: string) {
-	if (mime !== "audio/flac") return;
+	if (!rangeType(mime)) return;
 	for (const type of [globalThis.MediaSource, managed()]) if (type?.isTypeSupported(codec)) return type;
 }
 class Slot {
@@ -104,18 +106,22 @@ export class Playlist extends Demand {
 	}
 	#playing = false;
 	select(items?: Selection) {
-		const files: (MediaFile | undefined)[] = items ? [items.current, items.next, items.previous] : [];
-		if (items?.current.mime === "audio/flac" && !items.current.blob && items.current !== this.#current)
-			this.prepareWorker();
-		if (items?.current !== this.#current) this.#playing = false;
-		this.#current = items?.current;
+		const current = items?.current;
+		if (current !== this.#current) {
+			if (current && !current.blob && rangeType(current.mime)) this.prepareWorker();
+			this.#playing = false;
+			this.#current = current;
+		}
+		const files = [current, items?.next, items?.previous].filter(
+			(file) => file === current || file?.mime === "audio/flac",
+		);
 		for (const [file, slot] of this.#slots)
 			if (!files.includes(file)) {
 				slot.live.abort();
 				this.#slots.delete(file);
 			}
 		for (const file of files)
-			if (file?.size && !file.blob && file.mime === "audio/flac" && !this.#slots.has(file))
+			if (file?.size && !file.blob && rangeType(file.mime) && !this.#slots.has(file))
 				this.#slots.set(file, new Slot(file));
 		this.playing(this.#playing);
 	}
@@ -146,7 +152,7 @@ export class Playlist extends Demand {
 			audio.setAttribute("disableremoteplayback", "");
 			life.addEventListener("abort", () => audio.removeAttribute("disableremoteplayback"), { once: true });
 		}
-		const worker = this.#standby.take();
+		const worker = this.#standby.take(file.mime);
 		if (worker) {
 			const stream = worker.attach(slot, audio, life, failed, stage, this, initial, this.inline);
 			if (stream) return stream;
@@ -171,7 +177,7 @@ export class Playlist extends Demand {
 						available: () => slot.file.available?.() !== false,
 						promote: async () => {
 							const header = await slot.header(life);
-							return openFlac(slot.file, header, life, level);
+							return openRange(slot.file, header, life, level);
 						},
 						silence: (restoring) => silenceStart(audio, life, restoring),
 						cue: (end) => {
