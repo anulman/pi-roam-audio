@@ -1102,17 +1102,18 @@ class Transport {
 			return false;
 		const items =
 			direction === "next" ? { current, previous: track.items.current } : { current, next: track.items.current };
-		return this.#select(items, 0, track.phase === "playing" || track.phase === "loading", false);
+		return this.#select(items, 0, track.phase === "playing" || track.phase === "loading", "move");
 	}
-	prepare() {
-		if (!this.#live() || this.#output || this.#lease || !activeGesture()) return;
+	prepare(explicitRequest = false) {
+		if (!this.#live() || this.#output || this.#lease) return;
+		if (explicitRequest ? !visible() || sessionInterrupted() : !activeGesture()) return;
 		const element = this.#top?.createAudio();
 		if (element) {
 			this.#output = { element };
 			if (this.#devices?.requiresSpeaker) this.#emit();
 		}
 	}
-	#select(items: Selection, position: number, play: boolean, first: boolean) {
+	#select(items: Selection, position: number, play: boolean, intent: "play" | "move" | "request") {
 		if (
 			this.#held ||
 			!valid(items.current) ||
@@ -1124,7 +1125,8 @@ class Transport {
 			position < 0
 		)
 			return false;
-		this.prepare();
+		const first = intent !== "move";
+		this.prepare(intent === "request" && !this.#track);
 		if (!this.#output) return false;
 		const shared = this.#output.shared;
 		if (play && (interrupted(shared?.context) || (shared && shared.context.state !== "running"))) return false;
@@ -1270,7 +1272,12 @@ class Transport {
 					command.selection &&
 					(!track || track.stream.signal.aborted || command.selection.current.id !== track.items.current.id)
 				)
-					return this.#select(command.selection, command.offset ?? 0, true, true);
+					return this.#select(
+						command.selection,
+						command.offset ?? 0,
+						true,
+						command.explicitRequest === true ? "request" : "play",
+					);
 				if (!track) return false;
 				if (track.phase === "ended" && this.#output) this.#output.element.currentTime = 0;
 				return this.#play(track, false);

@@ -405,3 +405,39 @@ for (const beforeTurn of ["continue", "pause", "stop", "revoke", "replace"]) {
 		if (moved) assert.equal(f.client.snapshot().id, "B");
 	});
 }
+
+for (const outcome of ["ready", "denied", "hidden", "revoked", "stale", "interrupted", "cancel"])
+	test(`cold explicit play after transient activation expires: ${outcome}`, async (t) => {
+		const f = setup();
+		t.after(() => f.grant.abort());
+		const item = { id: "A", title: "A", size: 8192, mime: "audio/flac", read: async () => new Uint8Array(0) };
+		const play = { type: "play", selection: { current: item }, offset: 36 };
+		navigator.userActivation.isActive = false;
+		assert(!f.begin());
+		assert(!f.client.dispatch(play));
+		assert.deepEqual(f.log, []);
+		const opening = Promise.withResolvers();
+		if (outcome === "hidden") f.visibility("hidden");
+		if (outcome === "revoked") f.grant.abort();
+		if (outcome === "stale") item.available = () => false;
+		if (outcome === "interrupted") f.transition("interrupted", f.session);
+		if (outcome === "cancel") f.frame.open = () => opening.promise;
+		if (outcome === "denied")
+			f.el.play = async () => {
+				f.log.push("play");
+				throw new Error("Native play blocked");
+			};
+		const accepted = f.client.dispatch({ ...play, explicitRequest: true });
+		assert.equal(accepted, ["ready", "denied", "cancel"].includes(outcome));
+		if (outcome === "cancel") {
+			f.client.dispatch({ type: "stop" });
+			opening.resolve("https://example.test/late");
+		}
+		await new Promise((resolve) => setImmediate(resolve));
+		f.visibility("visible");
+		await new Promise((resolve) => setImmediate(resolve));
+		assert.equal(f.log.filter((step) => step === "play").length, Number(["ready", "denied"].includes(outcome)));
+		assert.equal(f.client.snapshot().phase === "playing", outcome === "ready");
+		if (outcome === "ready") assert.equal(f.el.currentTime, 36);
+		if (outcome === "denied") assert.equal(f.client.snapshot().phase, "error");
+	});
