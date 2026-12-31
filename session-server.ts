@@ -33,20 +33,22 @@ export function serveSessions(
 	const pool = new SessionPool();
 	const bindings = new Map<object, ReturnType<typeof provide>>();
 
-	const lists = new WeakMap<object, { list: SourcesListing; current: () => SessionPort | undefined }>();
+	const sourcesChanged = new EventTarget();
+	let available: ((port: SessionPort) => SourcesListing | undefined) | undefined;
 	host.serve(queues, {
 		compose(rows) {
-			const sources = rows.find((r) => r.type === "anulman.audio.session-sources" && r.plugin === repository);
-			const proof = sources && lists.get(sources.value);
-			const allowed = new Set<object>();
-			if (proof)
-				for (const { plugin, type, value } of rows) {
-					if (type === undefined && standalone(eligible(proof.list, [repository, plugin]), plugin, value))
-						allowed.add(value);
-				}
 			const registry: SessionPort = {
+				sourcesChanged,
 				sessions(key) {
-					if (registry !== proof?.current() || !allowed.has(key)) return;
+					const list = available?.(registry);
+					if (!list) return;
+					const trusted = rows.some(
+						({ plugin, type, value }) =>
+							type === undefined &&
+							value === key &&
+							standalone(eligible(list, [repository, plugin]), plugin, key),
+					);
+					if (!trusted) return;
 					let port = bindings.get(key);
 					if (!port) {
 						port = provide(pool);
@@ -61,16 +63,7 @@ export function serveSessions(
 	contribute(host, audio.id("session-sources"), (life) => {
 		const runtime = life.registry(ServerRuntime);
 		const current = life.registry(queues);
-		let closed = false;
 		const sources = life.follow((o, c) => runtime.value.plugins.sources.listed(o, c));
-		life.contribute(
-			queues,
-			life.derive([sources], ([list]) => {
-				const tag = Object.freeze({});
-				lists.set(tag, { list, current: () => (closed ? undefined : current.value) });
-				return tag;
-			}),
-		);
 
 		const prune = (port?: SessionPort) => {
 			for (const [key, binding] of bindings) {
@@ -80,10 +73,15 @@ export function serveSessions(
 			}
 		};
 		life.on(current, () => prune(current.value));
+		life.on(sources, () => {
+			available = (port) => (port === current.value ? sources.value : undefined);
+			prune(current.value);
+			sourcesChanged.dispatchEvent(new Event("change"));
+		});
 		life.open(
 			async () => true,
 			() => {
-				closed = true;
+				available = undefined;
 				prune();
 			},
 		);

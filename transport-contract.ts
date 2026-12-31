@@ -51,6 +51,7 @@ export interface Sessions {
 	open(session: string, provider: QueueProvider): SessionTransport | undefined;
 }
 export interface SessionPort {
+	readonly sourcesChanged?: EventTarget;
 	sessions(key: object): Sessions | undefined;
 }
 export interface SourceBinding {
