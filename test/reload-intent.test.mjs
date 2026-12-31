@@ -18,6 +18,11 @@ test("consume a reload snapshot only once, never on ordinary navigation", (t) =>
 	save(state);
 	assert.deepEqual(take(), state);
 	assert.equal(take(), undefined);
+	const headset = { ...state, voice: "headset" };
+	save(headset, true);
+	assert.deepEqual(take(), headset);
+	save(headset);
+	assert.deepEqual(take(), state);
 	const open = { ...state, voice: "open" };
 	save(open);
 	assert.deepEqual(take(), state);
@@ -48,6 +53,8 @@ test("only the current stopped adapter and matching saved queue are offered; age
 	adapter.canStart = () => adapter.phase() === "stopped";
 	phase("active");
 	assert.equal(hub.checkpoint(scope).voice, "muted");
+	adapter.muted = () => "headset";
+	assert.equal(hub.checkpoint(scope).voice, "headset");
 	assert.equal(hub.checkpoint({ ...scope, conversation: "other" }), undefined);
 	const queue = {
 		playing: () => ({ id: "opaque", agent: true }),

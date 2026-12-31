@@ -2,7 +2,7 @@ import { createDuplex } from "../duplex/index.ts";
 import { voiceSystem } from "../system.ts";
 import { setup } from "./driver-fixture.mjs";
 
-export async function muted(mode = "playing", hardware = false, startMuted = true) {
+export async function muted(mode = "playing", hardware = false, startMuted = true, restore = false) {
 	const f = setup();
 	const voice = new AbortController();
 	const room = { online: true, owner: true, awaiting: false };
@@ -59,11 +59,15 @@ export async function muted(mode = "playing", hardware = false, startMuted = tru
 	const system = voiceSystem(voice.signal, () => true, f.mix, mode === "idle" ? f.prepareBackground : f.begin);
 	const duplex = createDuplex(voice.signal, system);
 	duplex.prepare(true);
-	await duplex.start({
-		trace: () => (code) => codes.push(code),
-		emit: (e) => events.push(e.type),
-		transport: () => room,
-	});
+	await duplex.start(
+		{
+			trace: () => (code) => codes.push(code),
+			emit: (e) => events.push(e.type),
+			transport: () => room,
+		},
+		undefined,
+		restore,
+	);
 	await Promise.resolve();
 	const stale = processors[0].onaudioprocess;
 	if (mode !== "voice" && mode !== "idle") {
