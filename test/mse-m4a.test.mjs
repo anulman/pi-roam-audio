@@ -104,6 +104,11 @@ for (const alac of [false, true])
 			const output = Buffer.from(data);
 			assert.equal(output[output.indexOf("mdat") + 4], offset % 251);
 			assert.equal(output.indexOf("private metadata"), -1);
+			assert.equal(output.includes("iTunSMPB"), !alac);
+			if (!alac)
+				assert.ok(
+					output.includes(` 00000000 00000000 00000000 ${count.toString(16).toUpperCase().padStart(16, "0")} `),
+				);
 			const roundTrip = await m4a(new Pages({ size: data.length }, data), signal);
 			assert.equal(roundTrip.frames, count);
 		}

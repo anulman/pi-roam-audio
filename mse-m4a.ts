@@ -182,6 +182,19 @@ function codec(d: DataView) {
 	return { sampleRate, channels, block: 1024, depth: 16, config };
 }
 type Format = ReturnType<typeof codec>;
+// Core Audio otherwise discards 2112 samples from *each* AAC window. These
+// are raw packet windows: trim the source timeline only once, outside decode.
+function noPriming(count: number) {
+	const handler = full("hdlr", word(0), text("mdirappl"), zero(10));
+	const fields = ` 00000000 00000000 00000000 ${count.toString(16).toUpperCase().padStart(16, "0")}${" 00000000".repeat(8)}`;
+	const tag = box(
+		"----",
+		full("mean", text("com.apple.iTunes")),
+		full("name", text("iTunSMPB")),
+		box("data", word(1), word(0), text(fields)),
+	);
+	return box("udta", full("meta", handler, box("ilst", tag)));
+}
 // Rebuild one self-contained chunk. Never pass through file-supplied boxes, URLs or edit lists.
 function mux(f: Format, sizes: number[], count: number, payload: Uint8Array) {
 	const one = word(1),
@@ -224,7 +237,12 @@ function mux(f: Format, sizes: number[], count: number, payload: Uint8Array) {
 		word(payload.length + 8),
 		text("mdat"),
 		payload,
-		box("moov", mvhd, box("trak", tkhd, box("mdia", mdhd, hdlr, minf))),
+		box(
+			"moov",
+			mvhd,
+			box("trak", tkhd, box("mdia", mdhd, hdlr, minf)),
+			f.block === 1024 ? noPriming(count) : zero(0),
+		),
 	);
 }
 // Single audio track: verify all chunks are contiguous in mdat. Keep sparse seek
