@@ -1,6 +1,6 @@
 import { contribute, type FacetHost, type PiRoamPrincipal } from "@earendil-works/pi-roam/v1";
 import { ServerRuntime, type SourcesListing } from "@earendil-works/pi-roam/v1/server";
-import { repository, standalone } from "./distribution.ts";
+import { standalone } from "./distribution.ts";
 import { audio } from "./plugin.ts";
 import { SessionPool } from "./session-clock.ts";
 import type { Source } from "./sources.ts";
@@ -31,7 +31,7 @@ export function serveSessions(
 	eligible: (list: SourcesListing, ids: readonly string[]) => Source[],
 ) {
 	const pool = new SessionPool();
-	const bindings = new Map<object, ReturnType<typeof provide>>();
+	const bindings = new Map<object, ReturnType<typeof provide> & { identity: string }>();
 
 	const sourcesChanged = new EventTarget();
 	let available: ((port: SessionPort) => SourcesListing | undefined) | undefined;
@@ -42,16 +42,22 @@ export function serveSessions(
 				sessions(key) {
 					const list = available?.(registry);
 					if (!list) return;
-					const trusted = rows.some(
-						({ plugin, type, value }) =>
-							type === undefined &&
-							value === key &&
-							standalone(eligible(list, [repository, plugin]), plugin, key),
-					);
-					if (!trusted) return;
+					const matches = rows.filter((row) => row.value === key);
+					const row = matches[0];
+					if (
+						!row ||
+						matches.length !== 1 ||
+						row.type !== undefined ||
+						rows.some((other) => other !== row && other.plugin === row.plugin)
+					)
+						return;
+					const sources = eligible(list, ["self", row.plugin]);
+					if (!standalone(sources, row.plugin, key)) return;
+					const identity = JSON.stringify(sources);
 					let port = bindings.get(key);
-					if (!port) {
-						port = provide(pool);
+					if (port?.identity !== identity) {
+						port?.close();
+						port = { ...provide(pool), identity };
 						bindings.set(key, port);
 					}
 					return port.sessions;
@@ -68,7 +74,7 @@ export function serveSessions(
 		const prune = (port?: SessionPort) => {
 			for (const [key, binding] of bindings) {
 				if (port?.sessions(key) === binding.sessions) continue;
-				bindings.delete(key);
+				if (bindings.get(key) === binding) bindings.delete(key);
 				binding.close();
 			}
 		};

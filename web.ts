@@ -13,7 +13,7 @@ import { AudioClients, AudioProviders } from "./contract.web.ts";
 import { inspect } from "./debug-web.ts";
 import { installDeviceChat } from "./device-chat.web.tsx";
 import { DeviceHub } from "./devices.ts";
-import { compatible, optionalProvider, repository, standalone } from "./distribution.ts";
+import { compatible, optionalProvider, standalone } from "./distribution.ts";
 import { installRestore } from "./restore.web.tsx";
 import { registerRoutes } from "./routes.ts";
 import { Sources } from "./sources.ts";
@@ -65,7 +65,7 @@ export default defineFacet((host, self) => {
 		const onlyProvider = !!output && inputs?.size === 0;
 		const params =
 			person && absent !== undefined && (input || onlyProvider)
-				? { absent, ids: [repository, output?.[0], input?.[0]].filter(Boolean).join(",") }
+				? { absent, ids: ["self", output?.[0], input?.[0]].filter(Boolean).join(",") }
 				: undefined;
 		const proof = useHeld(Sources, params, ["eligible"]);
 		const remote = proof.kind === "ready" ? proof.held.plain : undefined;
@@ -73,16 +73,15 @@ export default defineFacet((host, self) => {
 		const sources = proof.kind === "ready" ? proof.held.data.eligible : undefined;
 		const provider = output?.[0],
 			client = input?.[0];
-		const revision =
-			onlyProvider && output && sources && standalone(sources, output[0], output[1])
-				? sources.find((row) => row.id === provider)?.commit
+		const eligible =
+			sources &&
+			(onlyProvider && output
+				? standalone(sources, output[0], output[1])
 				: input &&
-						sources &&
-						(output
-							? compatible(sources, output[0], input[0], output[1], input[1])
-							: outputs?.size === 0 && standalone(sources, input[0], input[1]))
-					? sources.find((row) => row.id === client)?.commit
-					: undefined;
+					(output
+						? compatible(sources, output[0], input[0], output[1], input[1])
+						: outputs?.size === 0 && standalone(sources, input[0], input[1])));
+		const revision = eligible ? JSON.stringify(sources) : undefined;
 		const reconnecting = useRef(false);
 		const epoch = useRef(0);
 		const applied = useRef<number | undefined>(undefined);
@@ -140,10 +139,7 @@ export default defineFacet((host, self) => {
 					page.usableRegistry(PageConnection)?.value === "connected" &&
 					allowed() &&
 					result.kind === "done" &&
-					result.value.length === sources.length &&
-					sources.every(({ id, url, commit }) =>
-						result.value.some((row) => row.id === id && row.url === url && row.commit === commit),
-					)
+					JSON.stringify(result.value) === revision
 				);
 			};
 			const recover = () => {

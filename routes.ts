@@ -9,11 +9,12 @@ import {
 	providerInbox,
 } from "./contract.web.ts";
 import type { DeviceHub } from "./devices.ts";
+import { npmMusic } from "./distribution.ts";
 import { audio } from "./plugin.ts";
 import { route } from "./route.ts";
 
 export type Selection = { provider?: string; client?: string; allowed: () => boolean };
-export function offers() {
+export function offers(client = false) {
 	const tables = new WeakMap<object, Map<string, object>>();
 	return {
 		compose(table: RegistryTable<object>) {
@@ -21,7 +22,7 @@ export function offers() {
 			for (const row of table) {
 				if (
 					row.type !== undefined ||
-					!/^git-[a-z0-9-]+$/.test(row.plugin) ||
+					((!client || row.plugin !== npmMusic) && !/^git-[a-z0-9-]+$/.test(row.plugin)) ||
 					row.plugin.length > 128 ||
 					!row.value ||
 					typeof row.value !== "object"
@@ -40,7 +41,7 @@ export function offers() {
 }
 export function registerRoutes(host: FacetHost<PiRoamPrincipal>, devices?: DeviceHub) {
 	const providers = offers(),
-		clients = offers();
+		clients = offers(true);
 	host.serve(AudioProviders, providers);
 	host.serve(AudioClients, clients);
 	let recover: (() => void) | undefined;

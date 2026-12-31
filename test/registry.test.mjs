@@ -33,13 +33,20 @@ test("only manager-approved exact current HTTPS commit pins are candidates", () 
 		repository: client,
 		running,
 		pinned: true,
+		revision: 1,
+		generation: null,
+		layer: "app",
+		wanted: null,
+		shadows: [],
 		admitted: true,
 		case: "current",
 		state: { kind: "ready" },
 		pending: null,
 	};
 	const sources = (...rows) => eligible({ kind: "ready", sources: rows }, [client]);
-	assert.deepEqual(sources(row), [{ id: client, url: running.url, commit: running.commit }]);
+	assert.deepEqual(sources(row), [
+		{ kind: "git", id: client, url: running.url, commit: running.commit, stamp: JSON.stringify([1, "app", null]) },
+	]);
 	assert.deepEqual(sources(row, row), []);
 	const source = { ...row, repository: provider, boundary: [] };
 	const found = {
@@ -214,9 +221,9 @@ for (const collision of ["registration", "inbox"])
 
 test("roles bind to this distribution and exact revisions, never a legacy or mutable marker", () => {
 	const audio = "1".repeat(40);
-	const engine = { id: repository, url: address, commit: audio };
-	const out = Object.freeze({ id: provider, url: `${address}-provider`, commit: "2".repeat(40) });
-	const input = { id: client, url: `${address}-client`, commit: "3".repeat(40) };
+	const engine = { kind: "git", id: repository, url: address, commit: audio };
+	const out = Object.freeze({ kind: "git", id: provider, url: `${address}-provider`, commit: "2".repeat(40) });
+	const input = { kind: "git", id: client, url: `${address}-client`, commit: "3".repeat(40) };
 	const from = Object.freeze({ audio }),
 		to = Object.freeze({ audio, provider: out });
 	const all = [engine, out, input];

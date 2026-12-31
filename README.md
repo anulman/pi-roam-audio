@@ -2,6 +2,24 @@
 
 A page-local playback driver for Pi Roam 1.12. Audio runs the player, native media actions, seeks, gain and stream transport. A content plugin supplies the queue and authorized bytes. An optional Voice adapter supplies authorized speech and microphone intent. Audio owns microphone capture, the duplex session, headset actions and the shared AudioContext. It stores no library.
 
+## Constellation
+
+- [Music](https://github.com/anulman/pi-roam-music#getting-started) — start here for setup, your library and the queue.
+- [Audio](https://github.com/anulman/pi-roam-audio) — runs the browser player. Its adapter contract is the architecture reference.
+- [Voice](https://github.com/anulman/pi-roam-voice) — sends speech as chat messages and reads replies aloud.
+- [Devices](https://github.com/anulman/pi-roam-devices) — counts connected browser profiles and helps match a request to its page.
+- [PlugDebug](https://github.com/anulman/pi-roam-plug-debug) — collects short event timelines on request for compatible plugins.
+
+In Pi Roam’s Docs tools, read the installed READMEs by name: `anulman.music`, `anulman.audio`, `badlogic.voice`, `anulman.devices`, `anulman.debug`. The links above point to current guides, not install pins.
+
+## Where to start
+
+> **Background audio in this build:** When Voice is playing silence for a paused song, a [lock-screen Pause](#background-voice-experiment) can resume music, even without a button press. Pause in Music or chat never does this. The earlier public Git recipe predates this change.
+>
+> **Microphone privacy:** If already headset-muted when music gives way to silence or when silence starts with unknown page visibility, tap **Unmute** in Voice. Elsewhere, a system reset can still look like a headset press and transmit without one. **Restore** can start Voice unmuted. Stop Voice before sensitive conversations. Synthetic tests only; do not use this experiment with a real microphone.
+
+Install Audio first for [Music playback](https://github.com/anulman/pi-roam-music#getting-started). Music chooses what may play; Audio renders it on this page. With the matched Voice fork, Audio also captures the microphone and adjusts music gain as people speak. Voice alone needs no Audio plugin. See [Adapter contract](#adapter-contract) for the boundary between plugins.
+
 ## Restoring after a reload
 
 Audio keeps a one-use hint in tab session storage: the person and chat IDs, whether Voice was active, and, when available, an opaque saved queue marker and whether Music needs agent permission. It updates on changes, not audio samples. A reload offers **Restore** or **Dismiss** in the original chat. **Restore** starts available Voice unmuted, even if you were muted before the reload. The card says when Voice will start. Nothing starts automatically. Current permissions and the same saved selection are still required.
@@ -14,18 +32,15 @@ Recovery requires surviving tab storage and a browser-reported reload or discard
 
 ## Install
 
-1. Check that the content plugin and any optional output adapter support the same **exact Audio commit**. In **Plugins → Add plugin**, enter `https://github.com/anulman/pi-roam-audio@` followed by that full 40-character commit. Alternatively, set `AUDIO_SHA` and run:
+For the [published Git recipe](https://github.com/anulman/pi-roam-music#install), use its exact set of sources. The Pi owner installs Audio first, then optional Voice, then Music. In **Plugins → Add plugin**, paste one reviewed source at a time. Stop calls before changing plugins, apply changes and reload every page. Install only one copy of each plugin.
 
-```sh
-pi-roam plugin install "https://github.com/anulman/pi-roam-audio@${AUDIO_SHA:?Set AUDIO_SHA first}"
-```
+**Package compatibility in this build.** The npm source expressions are `npm:pi-roam-audio@^0.10.0` and `npm:pi-roam-music@^0.18.0`. These describe the supported lines, not a publication announcement. Check the release notes for availability and the matched Git commits before switching. Audio and Music can each come from npm or the matched Git set, including one of each. Shared Voice still requires the exact downstream Git build. Don’t mix an older Git recipe with these packages.
 
-2. Install each adapter from its own pinned HTTPS GitHub URL with `@` and a full commit. Apply changes and reload the page. A branch, tag, local folder or matching manifest name is not sufficient.
-3. Use Play in the content plugin. With shared playback enabled, you can start Voice before or after music. Use a trusted foreground gesture to start Voice. Audio has no separate settings or toolbar. Installing the plugins does not start playback, give access to a library or change any client preferences. Keep using the client’s own playback controls. Disconnecting or disabling an adapter ends the route.
+The checks use the running package identity, stable resolved version (Audio 0.10.x, Music 0.18.x) and compatible adapter declarations, not just the range you entered. Pi checks for updates; installation is manual. For Git, use the approved HTTPS GitHub URL plus `@` and the full commit. A branch, tag, folder or matching display name is insufficient. Rejecting ambiguous registrations, pending changes and incompatible sources prevents the wrong plugin from taking control of playback. Source records are not signed attestations of authorship.
 
-This distribution trusts the administrator’s installation of reviewed, exact commits under `https://github.com/anulman/pi-roam-*`. Verify the release hashes before installing: the manager reports the source and installed revision, not a signed attestation of authorship. Audio checks the current, admitted, pinned Git artifacts of itself and the registered adapters. It declines ambiguous registrations, other namespaces, pending changes and incompatible pins. Older adapters do not opt in to this protocol. Audio does not read, migrate or write old browser grants.
+Use Play in the content plugin. With shared playback enabled, you can start Voice before or after music. Use a trusted foreground gesture to start Voice. Audio has no separate settings or toolbar. Installing the plugins does not start playback, give access to a library or change any client preferences. Keep using the client’s own playback controls. Disconnecting or disabling an adapter ends the route.
 
-These checks isolate cooperative plugins at the API boundary; they are not a sandbox against arbitrary JavaScript sharing the page. Only matching Git coordinates are sent to signed-in people. No media goes through the server.
+These checks isolate cooperative plugins at the API boundary; they are not a sandbox against arbitrary JavaScript sharing the page. Audio does not relay media through Pi itself. Voice sends microphone audio for speech processing; Music can relay named libraries and explicitly shared recordings through Pi.
 
 ## Audio devices
 
@@ -43,10 +58,10 @@ AirPlay support needs a separate playback route with an authorized source that t
 
 ## Adapter contract
 
-`contract.web.ts` defines the public structural types. An adapter may declare these locally so Audio remains optional. Both roles must independently verify Audio’s exact HTTPS commit and manager identity, including on reconnect. Audio pins neither role in its code.
+`contract.web.ts` defines the public structural types. An adapter may declare these locally so Audio remains optional. Both roles must independently verify the running Audio source and manager identity, including on reconnect. A Git pin is not proof of an npm installation, or vice versa.
 
-- Use `plugin("anulman.audio")` for the following registries. Contribute a fresh, untyped per-facet marker: `Object.freeze({audio})` to `providers` v1 or `Object.freeze({audio, provider: Object.freeze({id, url, commit})})` to `clients` v2. Here `audio` is this release’s exact commit, and the client pins the optional provider’s manager repository key, HTTPS URL and full commit; Audio checks it against current manager sources before enabling a shared output. Do not contribute callbacks, a context or media. The composed registration table is opaque. A duplicate offer is ineligible.
-- Serve your own `provider-inbox-<repository>` v1 or `client-inbox-<repository>` v1, using your exact Pi Roam Git repository key. Only accept a single v1 contribution from the verified Audio repository with object type `anulman.audio.routes`. Keep its endpoint private, for example by returning an opaque token from `compose` and indexing a facet-local `WeakMap` by that token. Never publish the endpoint through a registry value. An unverified endpoint grants no playback rights. Never downgrade a denial into a second automatic player.
+- Use `plugin("anulman.audio")` for the following registries. Contribute a fresh, untyped per-facet marker: `Object.freeze({audio})` to `providers` v1 or `Object.freeze({audio, provider: Object.freeze({id, url, commit})})` to `clients` v2. The npm route recognizes only the matched Music and downstream Voice adapters. For npm Audio support, add `npmAudio: "0.10"` to the marker alongside `audio`, the exact matching Audio Git commit. The client pins the optional provider’s manager repository key, HTTPS URL and full commit; Audio checks it against current manager sources before enabling a shared output. Do not contribute callbacks, a context or media. The composed registration table is opaque. A duplicate offer is ineligible.
+- Serve your own `provider-inbox-<repository>` v1 or `client-inbox-<repository>` v1, using the running Pi Roam repository key (Git for Voice; Git or npm for Music). Only accept a single v1 contribution from the verified Audio repository with object type `anulman.audio.routes`. Keep its endpoint private, for example by returning an opaque token from `compose` and indexing a facet-local `WeakMap` by that token. Never publish the endpoint through a registry value. An unverified endpoint grants no playback rights. Never downgrade a denial into a second automatic player.
 - Audio declares the per-role routes when its local object opens. The mixer supports separate decoded and PCM clients. This distribution enables at most one unambiguous provider and one client at a time. An undefined port means no authorization. The provider calls `port.provider(marker)` to get a stable participant for the current generation only. A client calls `port.client(marker, receiver, permissionSignal)` for decoded files or `port.pcm(marker, receiver, permissionSignal)` for PCM. A successful binding returns an `AbortSignal`, not a playback lease. Abort the permission signal on teardown. Do not reuse retired ports or registrations.
 - Open a single `participant.openDuplex(signal)` for an authorized Voice session. Call `prepare(true)` synchronously in the real foreground start gesture. Call `start(client, inputId?)` for real browser capture and `dispatch(command)` for mute, room and speech transitions. See `duplex/duplex-contract.ts` for typed events. Abort the signal on exit or authority loss. `participant.preview(signal, bytes)` is for user-requested speech settings previews only. The Voice client receives microphone PCM and a speech reference, never a raw context, element or capture stream. Music has no access to either audio input.
 
@@ -150,7 +165,7 @@ While hidden, existing output can finish, but generic creation and scheduling ar
 
 ## Optional diagnostics
 
-For chat-controlled diagnostics, install [Pi Roam PlugDebug](https://github.com/anulman/pi-roam-plugdebug) using this exact source:
+For optional chat diagnostics this adapter checks the **legacy** [PlugDebug](https://github.com/anulman/pi-roam-plug-debug) URL and commit below. Neither the renamed repository nor npm matches. The legacy collector also requires Git contributors; do not expect events from npm builds. Do not install both. Check the installed revision and source before relying on the integration:
 
 `https://github.com/anulman/pi-roam-plugdebug@49a9924f6a4e414c17d8ce65f199993329347e64`
 
