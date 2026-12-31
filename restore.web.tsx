@@ -134,7 +134,7 @@ export function installRestore(
 			const update = () => {
 				if (!pending) return;
 				if (pending.voice && hub.snapshot(owner).voice === "starting") {
-					pending = pending.music ? { ...pending, voice: undefined } : undefined;
+					pending = pending.music ? { ...pending, voice: undefined, input: undefined } : undefined;
 					redraw();
 				} else if (matches(pending, owner)) refresh();
 			};
@@ -165,7 +165,12 @@ export function installRestore(
 		const item = pending;
 		if (!item || !matches(item, owner) || [...owners.keys()].find((other) => matches(other, owner)) !== owner)
 			return null;
-		const { start, play } = hub.resume(item, item.voice, item.music, item);
+		const { start, play } = hub.resume(
+			{ session: owner.session, conversation: owner.conversation },
+			item.voice,
+			item.music,
+			item,
+		);
 		const title = item.voice ? (item.music ? "Voice and Music" : "Voice") : "Music";
 		return (
 			<section className={styles.card} data-audio-restore="" aria-label="Restore audio">
