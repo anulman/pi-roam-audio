@@ -20,7 +20,8 @@ for (const mode of ["voice", "playing", "paused"])
 			assert.equal(f.client.snapshot().prepared, true);
 			if (mode === "playing") f.native();
 			assert.equal(f.client.snapshot().phase, mode === "voice" ? "idle" : mode);
-			assert.equal(f.el.currentTime, mode === "voice" ? 0 : 34);
+			assert.equal(f.client.snapshot().position, mode === "voice" ? 0 : 34);
+			assert.equal(f.el.currentTime, mode === "playing" ? 34 : 0);
 			assert.equal(f.el.paused, mode !== "playing");
 			assert.deepEqual(f.log, before);
 			f.stale({});
@@ -157,7 +158,10 @@ for (const event of ["session-only", "clock-first", "paused-no-track-play", "no-
 		if (event === "no-resume") f.paused();
 		if (event === "clock-first") f.transition("running");
 		f.transition("active", f.session);
-		if (event === "paused-no-track-play") f.native();
+		if (event === "paused-no-track-play") {
+			assert(!f.el.src && !f.el.srcObject);
+			assert.equal(f.client.snapshot().phase, "paused");
+		}
 		assert.equal(f.el.paused, !["session-only", "clock-first"].includes(event));
 		assert.equal(f.log.filter((x) => x === "play").length, 1);
 		assert(f.duplex.muted);

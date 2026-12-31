@@ -10,6 +10,9 @@ function silence() {
 export class VoiceBackground {
 	#end?: () => boolean;
 	#disabled = false;
+	get available() {
+		return !this.#disabled && !this.#end;
+	}
 	stop() {
 		return this.#end?.() ?? false;
 	}
@@ -22,7 +25,7 @@ export class VoiceBackground {
 		const valid = () =>
 			!owner.aborted &&
 			current() &&
-			document.visibilityState === "hidden" &&
+			document.visibilityState !== "visible" &&
 			context.state === "running" &&
 			session() === route &&
 			(route?.state === undefined || route.state === "active");
@@ -41,13 +44,14 @@ export class VoiceBackground {
 		const { signal } = life;
 		const url = URL.createObjectURL(silence());
 		const media = element.ownerDocument.defaultView?.navigator.mediaSession;
+		let confirmed = false;
 		const stop = () => {
 			if (signal.aborted) return false;
 			this.#end = undefined;
 			life.abort();
 			let paused = false;
 			if (element.src === url) {
-				const playing = !element.paused && !element.ended && media?.playbackState === "playing";
+				const playing = confirmed && !element.paused && !element.ended && media?.playbackState === "playing";
 				element.loop = false;
 				element.pause();
 				paused = playing && element.paused && media?.playbackState === "paused";
@@ -89,7 +93,10 @@ export class VoiceBackground {
 			void element.play().then(() => {
 				if (signal.aborted) return;
 				check();
-				if (!signal.aborted) diag("audio.background.playing");
+				if (!signal.aborted) {
+					confirmed = true;
+					diag("audio.background.playing");
+				}
 			}, denied);
 			return true;
 		} catch {

@@ -19,18 +19,7 @@ function solo(t) {
 	return { ...f, ...driver, policy };
 }
 
-for (const cause of [
-	"grant",
-	"pause",
-	"stop",
-	"configured",
-	"off",
-	"detach",
-	"interrupt",
-	"visibility",
-	"track",
-	"denied",
-]) {
+for (const cause of ["grant", "configured", "off", "detach", "interrupt", "visibility", "track", "denied"]) {
 	test(`Voice without library does not bind Music and ends silence on ${cause}`, async (t) => {
 		const f = solo(t);
 		const lease = f.prepareBackground();
@@ -52,10 +41,6 @@ for (const cause of [
 		switch (cause) {
 			case "grant":
 				f.grant.abort();
-				break;
-			case "pause":
-			case "stop":
-				f.client.dispatch({ type: cause });
 				break;
 			case "configured":
 				f.client.dispatch(f.settings);

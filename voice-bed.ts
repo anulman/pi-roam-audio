@@ -38,9 +38,23 @@ export function prepareBackground(signal: AbortSignal): OutputLease | undefined 
 			output = context;
 		},
 		beforeResume: () => true,
-		background(interval, current) {
+		background(interval, current, handback) {
 			if (!output || !ready || scope.signal.aborted) return;
-			background.start(element, output, AbortSignal.any([interval, scope.signal]), current);
+			const owner = AbortSignal.any([interval, scope.signal]);
+			if (document.visibilityState !== "hidden") {
+				if (
+					document.visibilityState === "visible" ||
+					!handback ||
+					owner.aborted ||
+					!current() ||
+					!background.available ||
+					output.state !== "running" ||
+					sessionInterrupted()
+				)
+					return;
+				handback();
+			}
+			background.start(element, output, owner, current);
 		},
 	};
 }

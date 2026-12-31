@@ -30,6 +30,7 @@ import { prepareBackground } from "./voice-bed.ts";
 
 type VoiceLease = {
 	background: VoiceBackground;
+	idle?: (defer: boolean) => void;
 	lease: AbortController;
 	muted?: () => AbortSignal | undefined;
 	mutedSession?: () => object | undefined;
@@ -54,6 +55,7 @@ type Track = {
 	reason?: string;
 	started?: AbortSignal;
 	restoring?: boolean;
+	parked?: boolean;
 	native?: boolean;
 	position: number;
 	duration: number;
@@ -389,6 +391,8 @@ class Transport {
 		this.#top?.queue?.playing(phase === "playing");
 		track.reason = reason;
 		this.#emit(transfer);
+		if (this.#track === track && (phase === "paused" || phase === "ended" || phase === "error"))
+			this.#voice?.idle?.(true);
 	}
 	#cancel() {
 		if (this.#frozen) {
@@ -507,17 +511,92 @@ class Transport {
 		}
 		this.#voice = voice;
 		this.#top?.queue?.voice(true);
-		const background = (interval: AbortSignal, current: () => boolean) => {
+		const background: NonNullable<OutputLease["background"]> = (interval, current, handback) => {
 			const shared = this.#output?.shared;
-			if (!shared || this.#track || this.#held || !this.#live() || this.#voice !== voice) return;
+			if (!shared || this.#held || !this.#live() || this.#voice !== voice) return;
+			const route = session();
 			const owner = AbortSignal.any([interval, voice.lease.signal]);
-			const started = voice.background.start(
-				element,
-				shared.context,
-				owner,
-				() => !this.#track && this.#live() && !this.#held && this.#voice === voice && current(),
-			);
-			if (started && !this.#track) shared.primerPaused = false;
+			const valid = () =>
+				!owner.aborted &&
+				this.#live() &&
+				!this.#held &&
+				this.#voice === voice &&
+				current() &&
+				!visible() &&
+				session() === route &&
+				(route?.state === undefined || route.state === "active") &&
+				shared.context.state === "running";
+			let timer: ReturnType<typeof setTimeout> | undefined;
+			const cancel = () => {
+				clearTimeout(timer);
+				if (voice.idle === idle) voice.idle = undefined;
+			};
+			const check = () => {
+				if (!valid()) cancel();
+			};
+			const idle = (defer: boolean) => {
+				clearTimeout(timer);
+				let track = this.#track;
+				const start = () => {
+					if (
+						voice.idle !== idle ||
+						!voice.background.available ||
+						!valid() ||
+						this.#track !== track ||
+						this.#pending ||
+						this.#continuation ||
+						this.#frozen ||
+						!element.paused ||
+						element.muted ||
+						element.loop
+					)
+						return;
+					if (track) {
+						if (track.phase !== "paused" && track.phase !== "ended" && track.phase !== "error") return;
+						if (track.reason === "denied" || track.reason === "hidden-denied") return;
+
+						const media = element.ownerDocument.defaultView?.navigator.mediaSession;
+						if (media?.metadata && !this.#controls.owns(track.key)) return;
+					}
+					if (track || defer || document.visibilityState !== "hidden") {
+						if (!handback) return;
+						handback();
+					}
+					if (!valid() || this.#track !== track) return;
+					if (track && !track.parked) {
+						// Keep the occurrence (including lock-screen control identity), never the old stream's callbacks.
+						const old = track;
+						track = this.#track = {
+							...old,
+							parked: true,
+							started: undefined,
+							restoring: false,
+							stream: old.phase === "error" ? old.stream : new AbortController(),
+						};
+						old.stream.abort();
+						if (this.#track !== track) return;
+						element.removeAttribute("src");
+						element.load();
+						diag("audio.stream.release");
+					}
+					const started = voice.background.start(
+						element,
+						shared.context,
+						owner,
+						() => this.#track === track && valid(),
+					);
+					if (started) shared.primerPaused = false;
+				};
+				// Let queued Next, a split replacement, or a native interruption take precedence.
+				if (defer) timer = setTimeout(start, 0);
+				else start();
+			};
+			if (!valid()) return;
+			owner.addEventListener("abort", cancel, { once: true });
+			route?.addEventListener?.("statechange", check, { signal: owner });
+			shared.context.addEventListener("statechange", check, { signal: owner });
+			voice.idle = idle;
+			idle(false);
 		};
 		const detach = () => {
 			if (this.#voice !== voice) return;
@@ -755,6 +834,7 @@ class Transport {
 	#pause(phase: "paused" | "suspended") {
 		const track = this.#track;
 		if (!track || track.stream.signal.aborted) return false;
+		if (track.parked) return true;
 		const cancelLoad = this.#pending && !track.started;
 		this.#cancel();
 		const audio = this.#output?.element;
@@ -800,6 +880,11 @@ class Transport {
 		if (shared && shared.context.state !== "running") return false;
 		if (this.#speakerBlocked()) return false;
 		if (this.#pending || track.phase === "playing") return true;
+		if (track.parked) {
+			this.#voice?.background.stop();
+			track.parked = false;
+			if (track.phase === "ended") track.position = 0;
+		}
 		const pending = handoff?.pending ?? new AbortController();
 		this.#pending = pending;
 		const signal = pending.signal;
@@ -1204,6 +1289,7 @@ class Transport {
 			return accepted;
 		}
 		this.#emit(takeover);
+		if (this.#track === track) this.#voice?.idle?.(true);
 		return true;
 	}
 	#action = (
@@ -1227,7 +1313,10 @@ class Transport {
 			diag("audio.driver.wait-running");
 			return;
 		}
-		const pos = track?.restoring ? track.position : (this.#output?.element.currentTime ?? track?.position ?? 0);
+		const pos =
+			track?.restoring || track?.parked
+				? track.position
+				: (this.#output?.element.currentTime ?? track?.position ?? 0);
 		if (name === "seek" || name === "forward" || name === "backward") {
 			const at = name === "seek" ? seconds : pos + (name === "forward" ? 1 : -1) * (seconds ?? 10);
 			if (at !== undefined) this.dispatch({ type: "seek", position: at });
@@ -1258,6 +1347,8 @@ class Transport {
 			}
 			return true;
 		}
+		if (this.#solo && !this.#track && (command.type === "pause" || command.type === "stop"))
+			return command.type === "stop";
 		if (this.#solo && (command.type !== "configure" || command.shared || !command.idleVoice)) {
 			this.#solo.cancel();
 			this.#solo = undefined;
@@ -1299,15 +1390,15 @@ class Transport {
 				this.#top?.queue?.select(command.selection);
 				return true;
 			case "stop":
-				this.#voice?.background.disable();
+				if (!track && this.#voice) return true;
 				if (this.#lease && !this.#voice) this.#release();
 				else this.#stop();
 
 				diag("audio.driver.idle");
 				this.#emit();
+				if (!this.#track) this.#voice?.idle?.(true);
 				return true;
 			case "pause":
-				this.#voice?.background.disable();
 				return this.#pause("paused");
 			case "next":
 			case "previous":
@@ -1327,6 +1418,14 @@ class Transport {
 					return false;
 				try {
 					const at = Math.max(0, Math.min(track.duration, command.position));
+					if (track.parked) {
+						this.#announce("seeking");
+						if (this.#track !== track || !track.parked || track.stream.signal.aborted) return false;
+						track.position = at;
+						this.#phase(track, "paused");
+						if (this.#track === track && track.parked) this.#announce("seeked");
+						return true;
+					}
 					el.currentTime = at;
 					if (track.restoring) {
 						track.position = at;
@@ -1355,7 +1454,7 @@ class Transport {
 						command.explicitRequest === true ? "request" : "play",
 					);
 				if (!track) return false;
-				if (track.phase === "ended" && this.#output) this.#output.element.currentTime = 0;
+				if (!track.parked && track.phase === "ended" && this.#output) this.#output.element.currentTime = 0;
 				return this.#play(track, false);
 			}
 			default:

@@ -214,7 +214,13 @@ class Duplex implements DuplexDriver {
 				track === this.#micStream?.getAudioTracks()[0]
 			);
 		};
-		if (current()) this.#output.background(this.#background.signal, current);
+		if (current())
+			this.#output.background(this.#background.signal, current, () => {
+				// A route reset and a headset press deliver the same activation. Keep this mute until explicit UI consent.
+				if (!this.#deviceMuted) return;
+				this.#deviceMuted = false;
+				this.#cancelReturn("output");
+			});
 	}
 	#switch?: { start: number; returned: boolean };
 	readonly #onHide = (event: Event): void => {
@@ -224,7 +230,7 @@ class Duplex implements DuplexDriver {
 			this.#headset.cancel();
 		} else if (document.hidden && (!this.#switch || this.#switch.returned))
 			this.#switch = { start: Date.now(), returned: false };
-		this.#backgroundInterval(event.type !== "pagehide" && document.hidden);
+		this.#backgroundInterval(event.type !== "pagehide" && document.visibilityState !== "visible");
 		this.#transition.hidden(event.type !== "pagehide" && document.hidden);
 		if (event.type === "pagehide" && this.#retained) this.#releaseDuplex("pagehide");
 		if (!this.#joining || event.type === "pagehide") this.#cancelReturn("visibility");
@@ -545,6 +551,7 @@ class Duplex implements DuplexDriver {
 			}
 			if (!this.#ready()) return;
 			this.#headset.cancel();
+			this.#deviceMuted = false;
 			if (!document.hidden && !this.#restoreAudio) this.#restoreAudio = requestDuplex();
 			this.#activation.cancel();
 			const lease = this.#output.attached();

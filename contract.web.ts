@@ -65,7 +65,7 @@ export interface AudioClient {
 
 export interface OutputLease {
 	readonly idle?: AbortSignal;
-	background?(signal: AbortSignal, current: () => boolean): void;
+	background?(signal: AbortSignal, current: () => boolean, handback?: () => void): void;
 	attach(
 		context: AudioContext,
 		mutedPlayback?: () => AbortSignal | undefined,

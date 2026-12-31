@@ -2,19 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { muted } from "./interruption-fixture.mjs";
 
-for (const cause of [
-	"visible",
-	"detach",
-	"stop",
-	"pause",
-	"room",
-	"deny",
-	"ended",
-	"native",
-	"session",
-	"hold",
-	"pagehide",
-]) {
+for (const cause of ["visible", "detach", "room", "deny", "ended", "native", "session", "hold", "pagehide"]) {
 	test(`a background Voice interval ends once on ${cause}`, async (t) => {
 		const f = await muted("voice", false, false);
 		t.after(f.close);
@@ -29,10 +17,6 @@ for (const cause of [
 				break;
 			case "detach":
 				f.voice.abort();
-				break;
-			case "stop":
-			case "pause":
-				f.client.dispatch({ type: cause });
 				break;
 			case "room":
 				f.duplex.dispatch({ type: "disconnect", forbidden: false });
@@ -67,7 +51,7 @@ for (const cause of [
 	});
 }
 
-test("hidden Play takes the primed element from Voice without authorizing a later Pause", async (t) => {
+test("hidden Play takes the primed element from Voice and returns it when music pauses", async (t) => {
 	const f = await muted("voice", false, false);
 	t.after(f.close);
 	f.el.ownerDocument.defaultView = Object.assign(window, f.el.ownerDocument.defaultView);
@@ -80,7 +64,7 @@ test("hidden Play takes the primed element from Voice without authorizing a late
 	f.visibility("visible");
 	f.visibility("hidden");
 	assert.equal(f.client.snapshot().phase, "paused");
-	assert(!f.el.loop && f.el.paused);
+	assert(f.el.loop && !f.el.paused);
 });
 
 test("a stale rejection cannot clear a replacement source", async (t) => {
@@ -93,6 +77,7 @@ test("a stale rejection cannot clear a replacement source", async (t) => {
 	f.visibility("hidden");
 	assert(f.el.loop);
 	f.el.block = undefined;
+	f.visibility("visible");
 	assert(f.play());
 	trial.reject(Error());
 	await Promise.resolve();
@@ -101,7 +86,7 @@ test("a stale rejection cannot clear a replacement source", async (t) => {
 	assert.equal(f.client.snapshot().phase, "playing");
 });
 for (const event of ["pause", "stop", "denial", "inactive", "native", "return"]) {
-	test(`only a clean foreground return permits a second Voice background interval: ${event}`, async (t) => {
+	test(`only native loss or denial suppresses the next idle Voice interval: ${event}`, async (t) => {
 		const f = await muted("voice", false, false);
 		t.after(f.close);
 		f.visibility("visible");
@@ -121,6 +106,6 @@ for (const event of ["pause", "stop", "denial", "inactive", "native", "return"])
 		f.el.play = play;
 		f.release();
 		f.visibility("hidden");
-		assert.equal(!f.el.paused, event === "return");
+		assert.equal(!f.el.paused, ["return", "pause", "stop"].includes(event));
 	});
 }
