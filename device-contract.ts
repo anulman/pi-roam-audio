@@ -47,8 +47,8 @@ export interface VoiceDevices {
 	phase(): VoicePhase;
 	canStart(): boolean;
 	canSelect(): boolean;
-	muted?(): boolean;
-	start(event: Event, muted?: boolean): boolean;
+	muted?(): boolean | "headset";
+	start(event: Event, muted?: boolean | "headset"): boolean;
 	select(deviceId: string, event: Event): boolean;
 }
 export interface ProviderDevices extends DevicePort {

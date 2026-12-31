@@ -11,6 +11,7 @@ import type {
 	QueueResume,
 	VoiceDevices,
 } from "./device-contract.ts";
+import type { Bookmark } from "./restore.ts";
 
 type Target = {
 	element?: HTMLAudioElement & { webkitShowPlaybackTargetPicker?(): void };
@@ -109,17 +110,13 @@ export class DeviceHub extends EventTarget implements DevicePort {
 	checkpoint(scope: DeviceScope) {
 		if (!this.#enabled) return;
 		const adapter = this.#voice(scope)?.adapter;
-		const voice =
-			adapter?.phase() === "active" && adapter.muted
-				? adapter.muted()
-					? ("muted" as const)
-					: ("open" as const)
-				: undefined;
+		const muted = adapter?.phase() === "active" ? adapter.muted?.() : undefined;
+		const voice: Bookmark["voice"] = typeof muted === "boolean" ? (muted ? "muted" : "open") : muted;
 		const current = this.#queue?.playing();
 		const music = current?.agent && (!this.#playerScope || !same(scope, this.#playerScope)) ? undefined : current;
 		if (voice || music) return { voice, music };
 	}
-	resume(scope: DeviceScope, voice?: "muted" | "open", music?: { id: string; agent: boolean }) {
+	resume(scope: DeviceScope, voice?: Bookmark["voice"], music?: { id: string; agent: boolean }) {
 		if (!this.#enabled) return {};
 		const record = this.#voice(scope);
 		const queue = this.#queue;
@@ -130,7 +127,7 @@ export class DeviceHub extends EventTarget implements DevicePort {
 						trusted(e) &&
 						this.#voice(scope) === record &&
 						record.adapter.canStart() &&
-						record.adapter.start(e, voice === "muted")
+						record.adapter.start(e, voice === "headset" ? voice : voice === "muted")
 				: undefined;
 		const play =
 			music && queue?.ready(music.id)

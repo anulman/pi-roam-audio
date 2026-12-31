@@ -1,7 +1,7 @@
 import type { DeviceScope } from "./device-contract.ts";
 export type Bookmark = DeviceScope & {
 	person: string;
-	voice?: "muted" | "open";
+	voice?: "muted" | "headset" | "open";
 	music?: { id: string; agent: boolean };
 };
 const key = "anulman.audio.reload";
@@ -25,7 +25,7 @@ export function take(): Bookmark | undefined {
 		if (!item || (!discarded && nav?.type !== "reload")) return;
 		const { person, session, conversation, voice, music, departing } = JSON.parse(item);
 		if (typeof person !== "string" || typeof session !== "string" || typeof conversation !== "string") return;
-		if (voice !== undefined && voice !== "muted" && voice !== "open") return;
+		if (voice !== undefined && voice !== "muted" && voice !== "headset" && voice !== "open") return;
 		if (music !== undefined && (typeof music?.id !== "string" || typeof music.agent !== "boolean")) return;
 		if (voice || music)
 			return {
