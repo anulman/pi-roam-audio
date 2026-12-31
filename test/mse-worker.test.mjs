@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { bindDiagnosticSink } from "../diagnostics.ts";
 import { Playlist } from "../mse.ts";
 import { Demand, pump } from "../mse-pump.ts";
 import { page } from "../mse-read.ts";
@@ -393,4 +394,92 @@ for (const action of ["complete", "stop", "pause", "hold", "withdraw"])
 		assert.equal(source.length, 1152);
 		assert.deepEqual(events, []);
 		if (msgs.length) assert.deepEqual(msgs[0].samples, [source, source]);
+	});
+
+for (const outcome of ["ready", "late", "unsupported", "disposed"])
+	test(`standalone range playback prepares one idle worker for a direct switch: ${outcome}`, async (t) => {
+		const { worker, workers, audio, current, calls, queue, stop, open, events } = fixture(t);
+		worker.reply({ type: "ready", handle: {} });
+		open();
+		await settle();
+		queue.playing(true);
+		queue.playing(true);
+		await settle();
+		const standby = workers[1];
+		const handle = {};
+		const ready = () => standby.reply({ type: "ready", handle });
+		if (outcome === "ready" && standby) ready();
+		if (outcome === "unsupported") standby.reply({ type: "error" });
+		if (outcome === "disposed") {
+			queue.prepareWorker(false);
+			ready();
+			assert(standby.stopped);
+			assert.equal(calls.length, 1);
+			return;
+		}
+		const next = { ...current, id: "second" };
+		queue.select({ current: next });
+		assert(worker.stopped);
+		worker.reply(request());
+		assert.equal(calls.length, 1);
+		const input = queue.open(
+			next,
+			stop.signal,
+			audio,
+			() => events.push("failed"),
+			() => {},
+		);
+		if (outcome === "late") ready();
+		await settle();
+		assert.equal(workers.length, 2);
+		assert.deepEqual(workers[1].messages[0], { type: "prepare", managed: false });
+		if (outcome === "ready") {
+			assert.equal(input, handle);
+			assert.equal(calls.length, 2);
+			assert.equal(calls[1].purpose, "current");
+			assert.deepEqual(
+				standby.messages.map((m) => m.type),
+				["prepare", "start", "head"],
+			);
+		} else {
+			assert.equal(input, "blob:main");
+			assert.equal(audio.srcObject, null);
+			assert.equal(calls.length, 1);
+		}
+		assert.deepEqual(events, []);
+	});
+
+for (const edge of ["abort", "withdraw", "capture ended", "late ack"])
+	test(`first range does not wait for worker reads or leak past ${edge}`, async (t) => {
+		const { worker, stop, open, current, events } = fixture(t);
+		const capture = new AbortController();
+		t.after(() => capture.abort());
+		const trace = [];
+		assert(bindDiagnosticSink((code) => trace.push(code), capture.signal));
+		const pending = Promise.withResolvers();
+		let signal;
+		current.read = (offset, count, life) => {
+			assert.equal(offset, 0);
+			assert.equal(count, page);
+			signal = life;
+			return pending.promise;
+		};
+		worker.reply({ type: "ready", handle: {} });
+		open();
+		await settle();
+		assert(signal && !signal.aborted);
+		if (edge === "abort") stop.abort();
+		assert.equal(signal.aborted, edge === "abort");
+		if (edge === "withdraw") current.available = () => false;
+		if (edge === "capture ended") capture.abort();
+		pending.resolve(new Uint8Array(page));
+		await settle();
+		worker.reply({ type: "started" });
+		assert.equal(
+			worker.messages.some((m) => m.type === "head"),
+			edge === "late ack" || edge === "capture ended",
+		);
+		assert.deepEqual(events, edge === "withdraw" ? ["failed"] : []);
+		assert.equal(trace.includes("audio.stream.worker-head"), edge === "late ack");
+		assert.equal(trace.includes("audio.stream.worker-ack"), edge === "late ack" || edge === "withdraw");
 	});

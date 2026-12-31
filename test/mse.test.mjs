@@ -116,7 +116,7 @@ test("early Managed Media Source demand is visible without opening or waking the
 	f.source.dispatchEvent(new Event("startstreaming"));
 	stop.abort();
 	f.source.dispatchEvent(new Event("endstreaming"));
-	assert.deepEqual(events, ["audio.mms.startstreaming"]);
+	assert.deepEqual(events, ["audio.stream.page-managed", "audio.mms.startstreaming"]);
 	assert.deepEqual(f.stages, []);
 });
 

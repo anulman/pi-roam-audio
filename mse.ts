@@ -1,4 +1,4 @@
-import { refill as trace } from "./diagnostics.ts";
+import { diag, refill as trace } from "./diagnostics.ts";
 import type { MediaFile, Selection } from "./driver-contract.ts";
 import { compressed } from "./mse-compressed.ts";
 import { nativeCue, silenceStart, WorkerStandby } from "./mse-host.ts";
@@ -130,6 +130,9 @@ export class Playlist extends Demand {
 	}
 	playing(active: boolean) {
 		this.#playing = active;
+		// A named replacement has no queue neighbor. Its synchronous open cannot wait for a new worker.
+		const current = this.#current;
+		if (active && !this.held && current && !current.blob && rangeType(current.mime)) this.prepareWorker();
 		for (const [file, slot] of this.#slots)
 			if (file !== this.#current) {
 				if (active && !this.held && file.available?.() !== false) {
@@ -160,6 +163,7 @@ export class Playlist extends Demand {
 			const stream = worker.attach(slot, audio, life, failed, stage, this, initial, this.inline);
 			if (stream) return stream;
 		}
+		diag(type === managed() ? "audio.stream.page-managed" : "audio.stream.page");
 		const source = new type();
 		for (const event of ["startstreaming", "endstreaming"] as const)
 			source.addEventListener(event, () => trace(`audio.mms.${event}`), { signal: life });

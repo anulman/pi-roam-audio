@@ -40,7 +40,7 @@ export type Input =
 	| { type: "silenced" };
 export type Output =
 	| { type: "ready"; compressed?: true; pcmWave?: true; handle: MediaSourceHandle }
-	| { type: "closed" | "error" | "cancel" | "silence" }
+	| { type: "started" | "closed" | "error" | "cancel" | "silence" }
 	| { type: "stage"; stage: StreamStage }
 	| ({ type: "decode"; id: number; epoch: number } & DecodeRequest)
 	| { type: "read"; id: number; epoch: number; offset: number; length: number; purpose: ReadPurpose }

@@ -145,6 +145,7 @@ const decode: Decode = (input, signal) =>
 	request<Samples>(signal, (id) => send({ ...input, type: "decode", epoch: clock.epoch, id }));
 async function start({ initial, inline, tick }: Extract<Input, { type: "start" }>) {
 	clock.update(tick);
+	send({ type: "started" });
 	await opened.promise;
 	const level = inline ? () => playlist.gain : undefined;
 	await pump(

@@ -1,4 +1,4 @@
-import { beginRefill, refill } from "./diagnostics.ts";
+import { beginRefill, captureDiagnostics, refill } from "./diagnostics.ts";
 import type { MediaFile } from "./driver-contract.ts";
 import { compressed, decoder } from "./mse-compressed.ts";
 import type { Input, Output, Tick } from "./mse-link.ts";
@@ -146,6 +146,7 @@ class StreamWorker {
 		inline: boolean,
 	) {
 		const { worker, handle } = this;
+		const report = captureDiagnostics();
 		const player = audio as { srcObject: MediaSourceHandle | null };
 		try {
 			player.srcObject = handle;
@@ -286,6 +287,9 @@ class StreamWorker {
 			if (life.aborted) return;
 			try {
 				switch (data.type) {
+					case "started":
+						report("audio.stream.worker-ack");
+						break;
 					case "stage":
 						stage(data.stage);
 						break;
@@ -320,10 +324,11 @@ class StreamWorker {
 			}
 		};
 		send({ type: "start", tick: tick("play"), initial, inline });
+		report("audio.stream.worker-start");
 		void slot
 			.header(life)
 			.then((data) => {
-				if (available())
+				if (available()) {
 					send({
 						type: "head",
 						...(compressed(slot.file.mime) ? { compressed: slot.file.mime } : {}),
@@ -331,7 +336,8 @@ class StreamWorker {
 						data: new Uint8Array(data),
 						size: slot.file.size,
 					});
-				else fail();
+					report("audio.stream.worker-head");
+				} else fail();
 			})
 			.catch(fail);
 		return handle;
