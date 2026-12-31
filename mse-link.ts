@@ -1,7 +1,7 @@
 import type { ReadPurpose } from "./driver-contract.ts";
 import type { DecodeRequest, Samples } from "./mse-compressed.ts";
 import type { StreamStage } from "./mse-pump.ts";
-import type { Chunk } from "./mse-read.ts";
+import type { Chunk, Horizon } from "./mse-read.ts";
 
 export type Tick = {
 	type:
@@ -34,7 +34,14 @@ export type Input =
 	| { type: "prepare"; managed: boolean }
 	| { type: "start"; initial: number; inline: boolean; tick: Tick }
 	| { type: "tick"; tick: Tick }
-	| { type: "head"; compressed?: "audio/mpeg" | "audio/mp4"; pcmWave?: true; size: number; data: Chunk }
+	| {
+			type: "head";
+			rolling?: true;
+			compressed?: "audio/mpeg" | "audio/mp4";
+			pcmWave?: true;
+			size: number;
+			data: Chunk;
+	  }
 	| { type: "page"; id: number; data?: Chunk }
 	| { type: "samples"; id: number; samples?: Samples }
 	| { type: "silenced" };
@@ -44,5 +51,6 @@ export type Output =
 	| { type: "stage"; stage: StreamStage }
 	| ({ type: "decode"; id: number; epoch: number } & DecodeRequest)
 	| { type: "read"; id: number; epoch: number; offset: number; length: number; purpose: ReadPurpose }
+	| { type: "advance"; epoch: number; plan: Horizon }
 	| { type: "land"; at: number; epoch: number }
 	| { type: "cue"; end?: number; epoch: number };

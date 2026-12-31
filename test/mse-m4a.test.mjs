@@ -83,7 +83,7 @@ function fixture(alac = false) {
 		frames,
 		skip,
 		block,
-		open: () => m4a(new Pages({ read, size }, read(0, page)), signal),
+		open: (advance) => m4a(new Pages({ read, size, advance }, read(0, page)), signal),
 	};
 }
 for (const alac of [false, true])
@@ -141,3 +141,13 @@ test("reject external data, encryption, invalid descriptions, timelines and out-
 	f.head.writeUInt32BE(0xffffffff, 24);
 	await assert.rejects(f.open());
 });
+
+for (const alac of [false, true])
+	test(`${alac ? "ALAC" : "AAC"} time window uses packet sizes above 4 GiB`, async () => {
+		const f = fixture(alac),
+			plans = [];
+		const stream = await f.open((plan) => plans.push(plan));
+		await stream.window(0, signal);
+		const packets = Math.ceil((f.skip + 34 * stream.sampleRate) / f.block);
+		assert.deepEqual(plans, [{ offset: f.start, end: f.start + 300 * packets - (packets % 2) }]);
+	});

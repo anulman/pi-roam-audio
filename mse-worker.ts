@@ -154,10 +154,11 @@ async function start({ initial, inline, tick }: Extract<Input, { type: "start" }
 			audio: clock,
 			available: () => clock.playbackRate !== 0,
 			async promote() {
-				const { data, size, pcmWave, compressed } = await head.promise;
+				const { data, size, pcmWave, compressed, rolling } = await head.promise;
 				return openRange(
 					{
 						size,
+						advance: rolling ? (plan) => send({ type: "advance", plan, epoch: clock.epoch }) : undefined,
 						mime: compressed ?? (pcmWave ? waveMime : "audio/flac"),
 						read(offset, length, signal, purpose = "current") {
 							return request<Chunk>(signal, (id) =>

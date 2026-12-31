@@ -1,10 +1,10 @@
-import type { MediaFile } from "./driver-contract.ts";
 import { compressed, compressedSource, type Decode, decoder } from "./mse-compressed.ts";
 import { openFlac, Pages } from "./mse-flac.ts";
 import { valid } from "./mse-frame.ts";
 import { MseGain } from "./mse-gain.ts";
 import { fragment } from "./mse-mp4.ts";
 import type { Chunk } from "./mse-read.ts";
+import { type RangeInput, reserveSeconds } from "./mse-read.ts";
 
 export const waveMime = "audio/wav; codecs=1";
 const headerBytes = 44;
@@ -46,6 +46,7 @@ export function acceptsWave(header: Uint8Array, size: number) {
 	}
 }
 function waveSource(pages: Pages, head: Chunk) {
+	let previous = -Infinity;
 	const { channels, sampleRate, depth, stride, frames, gain } = wave(head, pages.file.size);
 	return {
 		channels,
@@ -54,6 +55,7 @@ function waveSource(pages: Pages, head: Chunk) {
 		frames,
 		gain,
 		reset() {
+			previous = -Infinity;
 			pages.reset();
 		},
 		async read(first: number, count: number, stop: AbortSignal) {
@@ -61,6 +63,11 @@ function waveSource(pages: Pages, head: Chunk) {
 			const data = await pages.view(headerBytes + first * stride, bytes, stop);
 			stop.throwIfAborted();
 			valid(data.length >= bytes);
+			if (first < previous || first - previous >= sampleRate / 2) {
+				previous = first;
+				const offset = headerBytes + first * stride;
+				pages.file.advance?.({ offset, end: offset + reserveSeconds * sampleRate * stride });
+			}
 			const view = new DataView(data.buffer, data.byteOffset, bytes);
 			const pcm = Array.from({ length: channels }, () => new Int32Array(count));
 			for (let i = 0, o = 0; i < count; i++)
@@ -73,7 +80,7 @@ function waveSource(pages: Pages, head: Chunk) {
 	};
 }
 export async function openRange(
-	file: MediaFile,
+	file: RangeInput,
 	head: Chunk,
 	signal: AbortSignal,
 	level?: () => number,
@@ -83,6 +90,7 @@ export async function openRange(
 	signal.throwIfAborted();
 	const pages = new Pages(file, head);
 	const source = file.mime === waveMime ? waveSource(pages, head) : await compressedSource(pages, signal, decode);
+	pages.payload();
 	const { channels, sampleRate, depth, frames, gain } = source;
 	const info = new Uint8Array(34),
 		meta = new DataView(info.buffer);

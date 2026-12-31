@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.10.1]
+
+Add bounded private Dropbox source buffering with compatible Music, and optional selected-input capture for Voice’s isolated Add a voice preview. Existing adapters need neither feature.
+
 ## [0.10.0]
 
 Move authorized Voice capture, playback, session policy and headset actions into Audio. Voice can join music already playing. Play local files, bounded server Blobs and authenticated FLAC in the main window without a plugin worker. Authenticated streaming requires MediaSource or ManagedMediaSource and currently supports FLAC only. On WebKit, Audio applies speech gain before appending samples. Managed playback disables AirPlay without an alternative source.

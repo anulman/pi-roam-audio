@@ -136,7 +136,7 @@ export function framePrefix(data: Uint8Array, at: number, format: Format) {
 	)
 		return { variable, block, rate, mode };
 }
-export function frame(data: Uint8Array, format: Format, first?: number) {
+export function frameHeader(data: Uint8Array, format: Format, first?: number) {
 	if (data.length < 4) throw new Incomplete();
 	const prefix = framePrefix(data, 0, format);
 	valid(prefix);
@@ -163,6 +163,10 @@ export function frame(data: Uint8Array, format: Format, first?: number) {
 	);
 	const checksum = headerCRC(data.subarray(0, bits.at / 8));
 	valid(bits.take(8) === checksum);
+	return { bits, mode, start, count };
+}
+export function frame(data: Uint8Array, format: Format, first?: number) {
+	const { bits, mode, start, count } = frameHeader(data, format, first);
 	const left = subframe(bits, count, format.depth + Number(mode === 9));
 	const right =
 		format.channels === 2 ? subframe(bits, count, format.depth + Number(mode === 8 || mode === 10)) : undefined;

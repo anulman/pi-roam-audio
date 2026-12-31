@@ -1,14 +1,14 @@
 import { refill } from "./diagnostics.ts";
-import type { MediaFile } from "./driver-contract.ts";
+
 import { FlacError, type Format, frame, framePrefix, Incomplete, valid } from "./mse-frame.ts";
 import { MseGain } from "./mse-gain.ts";
 import { fragment, init, type Packet } from "./mse-mp4.ts";
-import { type Chunk, page, raw } from "./mse-read.ts";
+import { type Chunk, page, type RangeInput, raw, reserveSeconds } from "./mse-read.ts";
 
 const maxMetadata = 8 * 1024 * 1024;
 type Point = { first: number; offset: number };
 export class Pages {
-	readonly file: MediaFile;
+	readonly file: RangeInput;
 	purpose?: "current" | "prefetch";
 	#cache = new Map<number, Chunk>();
 	#reader?: {
@@ -18,7 +18,13 @@ export class Pages {
 		pending: Promise<ReadableStreamReadResult<Chunk>>[];
 	};
 	ahead = 0;
-	constructor(file: MediaFile, head: Chunk) {
+	#aligned = false;
+	payload() {
+		if (!this.file.advance) return;
+		this.#aligned = true;
+		for (const at of this.#cache.keys()) if (at % page) this.#cache.delete(at);
+	}
+	constructor(file: RangeInput, head: Chunk) {
 		this.file = file;
 		this.#cache.set(0, head);
 	}
@@ -60,7 +66,7 @@ export class Pages {
 		return packet.value;
 	}
 	async view(offset: number, minimum: number, signal: AbortSignal) {
-		let start = offset;
+		let start = this.#aligned ? offset - (offset % page) : offset;
 		for (const [base, cached] of this.#cache) {
 			if (offset >= base && offset < base + cached.length) start = base;
 		}
@@ -162,16 +168,34 @@ async function seek(pages: Pages, format: Format, target: number, low: Point, si
 	}
 	return low;
 }
-export async function openFlac(file: MediaFile, head: Chunk, signal: AbortSignal, level?: () => number) {
+export async function openFlac(file: RangeInput, head: Chunk, signal: AbortSignal, level?: () => number) {
 	valid(Number.isSafeInteger(file.size) && file.size >= 42);
 	const pages = new Pages(file, head);
 	const { offset, format } = await header(pages, signal);
+	pages.payload();
 	pages.purpose = level ? "prefetch" : "current";
 	const { sampleRate: rate, frames, channels, depth } = format;
 	const pagesPerSecond = (file.size - offset) / page / (frames / rate);
-	const lookahead = Math.min(5, Math.ceil(4 * pagesPerSecond));
+	const lookahead = file.advance ? 0 : Math.min(5, Math.ceil(4 * pagesPerSecond));
 	const beginning = { offset, first: 0 };
 	let cursor = beginning;
+	const history = new Map<number, Point>();
+	let lastHint = -Infinity;
+	function remember(point: Point) {
+		if (!file.advance) return;
+		const key = Math.floor((point.first * 2) / rate);
+		if (!history.has(key)) history.set(key, point);
+		if (history.size > 96) history.delete(history.keys().next().value!);
+		if (point.first < lastHint || point.first - lastHint >= rate / 2) {
+			lastHint = point.first;
+			file.advance({ offset: point.offset, format, target: point.first + reserveSeconds * rate });
+		}
+	}
+	function anchor(at: number) {
+		let best = cursor.first <= at ? cursor : beginning;
+		for (const point of history.values()) if (point.first <= at && point.first > best.first) best = point;
+		return best;
+	}
 	let sequence = 1;
 	const gain = level ? new MseGain(format) : undefined;
 	let paused = () => {};
@@ -188,7 +212,7 @@ export async function openFlac(file: MediaFile, head: Chunk, signal: AbortSignal
 					stop.throwIfAborted();
 					refill("audio.decode.pull");
 					if (!index) {
-						index = await seek(pages, format, at, cursor.first <= at ? cursor : beginning, stop);
+						index = await seek(pages, format, at, anchor(at), stop);
 						stop.throwIfAborted();
 						pages.ahead = playing ? lookahead : 0;
 					}
@@ -198,6 +222,7 @@ export async function openFlac(file: MediaFile, head: Chunk, signal: AbortSignal
 						valid(index.offset - floor <= 8 * 1024 * 1024);
 						f = await decode(pages, format, index, stop);
 						stop.throwIfAborted();
+						if (index.first + f.count > at) remember(index);
 						index = { first: index.first + f.count, offset: index.offset + f.bytes };
 						cursor = index;
 						valid((index.first === frames) === (index.offset === file.size));
@@ -225,6 +250,7 @@ export async function openFlac(file: MediaFile, head: Chunk, signal: AbortSignal
 		config: gain?.init(head.subarray(8, 42)) ?? init(rate, channels, depth, head.subarray(8, 42)),
 		duration: frames / rate,
 		reset() {
+			lastHint = -Infinity;
 			paused();
 		},
 		async segment(seconds: number, stop: AbortSignal, refilling = false, initial = false, playing = true) {
@@ -263,7 +289,7 @@ export async function openFlac(file: MediaFile, head: Chunk, signal: AbortSignal
 					last: first + count === frames,
 				};
 			}
-			const start = cursor.first <= at ? cursor : beginning;
+			const start = anchor(at);
 			let point = await seek(pages, format, at, start, stop);
 			const packets: Packet[] = [];
 			let first = -1;
@@ -273,6 +299,7 @@ export async function openFlac(file: MediaFile, head: Chunk, signal: AbortSignal
 				valid(point.offset - floor <= 8 * 1024 * 1024);
 				const f = await decode(pages, format, point, stop);
 				if (point.first + f.count > at) {
+					remember(point);
 					if (first < 0) first = point.first;
 					const data = (await pages.view(point.offset, f.bytes, stop)).subarray(0, f.bytes);
 					packets.push({ count: f.count, data });

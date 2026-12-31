@@ -3,8 +3,9 @@ import type { MediaFile } from "./driver-contract.ts";
 import { compressed, decoder } from "./mse-compressed.ts";
 import type { Input, Output, Tick } from "./mse-link.ts";
 import type { Demand, StreamStage } from "./mse-pump.ts";
-import { type Chunk, page } from "./mse-read.ts";
+import { type Chunk, page, type RangeInput } from "./mse-read.ts";
 import { waveMime } from "./mse-wave.ts";
+import { rolling } from "./mse-window.ts";
 import { audio as plugin } from "./plugin.ts";
 
 type Slot = { file: MediaFile; header(signal: AbortSignal): Promise<Chunk> };
@@ -233,13 +234,14 @@ class StreamWorker {
 		const fail = () => {
 			if (!life.aborted) failed();
 		};
+		let file: RangeInput = slot.file;
 		const decode = decoder();
 		const supply = async (request: Extract<Output, { type: "decode" | "read" }>) => {
 			const { id, epoch: stamp } = request;
 			if (stamp !== epoch) return;
 			if (!available() || audio.playbackRate === 0) return update("hold");
 			if (read && !read.signal.aborted) return fail();
-			const { file } = slot;
+
 			if (request.type === "decode") {
 				if (!compressed(file.mime)) return fail();
 			} else {
@@ -287,6 +289,9 @@ class StreamWorker {
 			if (life.aborted) return;
 			try {
 				switch (data.type) {
+					case "advance":
+						if (data.epoch === epoch && available()) file.advance?.(data.plan);
+						break;
 					case "started":
 						report("audio.stream.worker-ack");
 						break;
@@ -329,7 +334,9 @@ class StreamWorker {
 			.header(life)
 			.then((data) => {
 				if (available()) {
+					file = rolling(slot.file, data, life, audio, playlist);
 					send({
+						...(file.advance ? { rolling: true as const } : {}),
 						type: "head",
 						...(compressed(slot.file.mime) ? { compressed: slot.file.mime } : {}),
 						...(slot.file.mime === waveMime ? { pcmWave: true as const } : {}),

@@ -483,3 +483,25 @@ for (const edge of ["abort", "withdraw", "capture ended", "late ack"])
 		assert.equal(trace.includes("audio.stream.worker-head"), edge === "late ack");
 		assert.equal(trace.includes("audio.stream.worker-ack"), edge === "late ack" || edge === "withdraw");
 	});
+
+test("worker sends only timing hints, stale epochs cannot refill, transfer leaves private cache intact", async (t) => {
+	const { current, calls, worker, open, stop } = fixture(t);
+	current.windowLease = () => ({ signal: stop.signal, active: () => true });
+	worker.reply({ type: "ready", handle: {} });
+	open();
+	await settle();
+	assert(worker.messages.at(-1).rolling);
+	const hint = { type: "advance", epoch: 1, plan: { offset: 0, end: 2 * page } };
+	worker.reply(hint);
+	await new Promise((r) => setTimeout(r, 10));
+	assert.equal(calls.length, 1);
+	worker.reply({ ...hint, epoch: 0 });
+	await new Promise((r) => setTimeout(r, 10));
+	assert.equal(calls[1].purpose, "prefetch");
+	for (let i = 0; i < 2; i++) {
+		worker.reply(request());
+		await settle();
+		assert.equal(worker.messages.at(-1).data[3], 9);
+	}
+	assert.equal(calls.length, 2);
+});

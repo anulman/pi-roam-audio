@@ -1,10 +1,11 @@
 import { type Monitor, Quarantine } from "./continuity.ts";
 import type { AudioClient, ClientPort, Participant, ProviderPort } from "./contract.web.ts";
 import { createCoordinator } from "./coordinator.ts";
-import type { DeviceHub } from "./devices.ts";
+import { type DeviceHub, trusted } from "./devices.ts";
 import { diag } from "./diagnostics.ts";
 import { createDriver } from "./driver.ts";
 import { createDuplex, preview } from "./duplex/index.ts";
+import { capture } from "./duplex/recording.ts";
 import type { PlaybackClient } from "./mixer.web.ts";
 import { createPlaybackParticipants } from "./participants.ts";
 import { AudioMix, voiceSystem } from "./system.ts";
@@ -29,6 +30,7 @@ export function route(
 	let monitor: Monitor | undefined;
 	const gap = new Quarantine(() => revoke?.());
 	const continuity = gap.view;
+	let recording: AbortController | undefined;
 	let previews = new AbortController();
 	const live = () => valid() && continuity.state === "live";
 	const files = createCoordinator(() => (live() ? decoded : undefined));
@@ -101,7 +103,59 @@ export function route(
 				scope.abort();
 			}
 		},
+		async record(event, owner, handle, lost, frame) {
+			if (!live() || !trusted(event) || owner.aborted || recording || (active && !active.aborted))
+				throw new DOMException("Voice unavailable", "InvalidStateError");
+			const id = handle ? devices?.recordingInput(handle) : undefined;
+			if (handle && !id) throw new DOMException("Selected input unavailable", "OverconstrainedError");
+			const scope = new AbortController();
+			recording = scope;
+			const signal = AbortSignal.any([life.signal, owner, scope.signal]);
+			const cancel = () => {
+				if (!signal.aborted) {
+					scope.abort();
+					lost();
+				}
+			};
+			signal.addEventListener(
+				"abort",
+				() => {
+					if (recording === scope) recording = undefined;
+					if (!owner.aborted && !scope.signal.aborted) lost();
+				},
+				{ once: true },
+			);
+			document.addEventListener(
+				"visibilitychange",
+				() => {
+					if (document.hidden) cancel();
+				},
+				{ signal },
+			);
+			navigator.mediaDevices?.addEventListener?.("devicechange", cancel, { signal });
+			try {
+				const session = await capture(signal, cancel, id, frame);
+				signal.throwIfAborted();
+				return {
+					...session,
+					drop: () => scope.abort(),
+					stop: async () => {
+						try {
+							signal.throwIfAborted();
+							if (!live()) throw new DOMException("Voice unavailable", "InvalidStateError");
+							return await session.stop();
+						} finally {
+							scope.abort();
+						}
+					},
+				};
+			} catch (error) {
+				scope.abort();
+				throw error;
+			}
+		},
 		openDuplex(owner) {
+			if (recording) throw new DOMException("Voice unavailable", "InvalidStateError");
 			if (!live() || !(owner instanceof AbortSignal) || owner.aborted || (active && !active.aborted))
 				throw new DOMException("Voice unavailable", "InvalidStateError");
 			const scope = new AbortController();
@@ -140,6 +194,7 @@ export function route(
 		pcm: (key, receiver, permission) => bind(key, permission, undefined, receiver),
 	};
 	function hold() {
+		if (recording) return false;
 		const source = monitor,
 			renderer = driver,
 			voice = duplex;

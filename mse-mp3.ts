@@ -1,6 +1,6 @@
 import type { Compressed } from "./mse-compressed.ts";
 import type { Pages } from "./mse-flac.ts";
-import { page } from "./mse-read.ts";
+import { page, reserveSeconds } from "./mse-read.ts";
 
 const samples = 1152;
 const rates = [44100, 48000, 32000];
@@ -11,7 +11,7 @@ function check(ok: unknown): asserts ok {
 }
 
 // MPEG-1 Layer III only. No free-format, reserved emphasis or rate changes.
-function header(b: Uint8Array, i: number) {
+export function header(b: Uint8Array, i: number) {
 	if (i + 4 > b.length || b[i] !== 255 || (b[i + 1] & 254) !== 250 || (b[i + 3] & 3) === 2) return;
 	const sampleRate = rates[(b[i + 2] >> 2) & 3],
 		rate = kbps[b[i + 2] >> 4];
@@ -209,6 +209,11 @@ export async function mp3(pages: Pages, signal: AbortSignal): Promise<Compressed
 				if (approx && offset + bytes === end && n + offsets.length < packets) continue;
 				if (!approx) check((offset + bytes === end) === (stop === packets));
 				cursor = { first: n, offsets, approx };
+				pages.file.advance?.({
+					offset,
+					packets: Math.ceil((reserveSeconds * sampleRate) / samples) + 12,
+					probe: (stop - n) * maxPacket,
+				});
 				return {
 					data: new Uint8Array(b.subarray(0, bytes)),
 					start: n * samples - trim,

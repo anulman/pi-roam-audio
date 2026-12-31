@@ -1,7 +1,7 @@
 {
 	"name": "pi-roam-audio",
 	"repository": "github:anulman/pi-roam-audio",
-	"version": "0.10.0",
+	"version": "0.10.1",
 	"license": "MIT",
 	"type": "module",
 	"exports": {

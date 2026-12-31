@@ -1,6 +1,6 @@
 import type { Compressed } from "./mse-compressed.ts";
 import type { Pages } from "./mse-flac.ts";
-import { page } from "./mse-read.ts";
+import { page, reserveSeconds } from "./mse-read.ts";
 
 type Span = { start: number; end: number };
 function check(ok: unknown): asserts ok {
@@ -385,6 +385,10 @@ export async function m4a(pages: Pages, signal: AbortSignal): Promise<Compressed
 			const length = sizes.reduce((a, b) => a + b, 0);
 			check(length <= 1024 * 1024 - 4096);
 			const payload = await copy(pages, locate(first), length, stop);
+			if (pages.file.advance) {
+				const last = Math.min(packets, Math.ceil((at + skip + reserveSeconds * sampleRate) / block)) - 1;
+				pages.file.advance({ offset: locate(first), end: locate(last) + packetSize(last) });
+			}
 			const count = (block === 4096 ? Math.min(total, end * block) : end * block) - first * block;
 			return { data: mux(format, sizes, count, payload), start: first * block - skip, count };
 		},

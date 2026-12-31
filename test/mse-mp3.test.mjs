@@ -1,6 +1,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { setTimeout as wait } from "node:timers/promises";
+import { Pages } from "../mse-flac.ts";
 import { mp3 } from "../mse-mp3.ts";
+import { Demand } from "../mse-pump.ts";
+import { page } from "../mse-read.ts";
+import { rolling } from "../mse-window.ts";
 
 const signal = new AbortController().signal;
 const samples = 1152;
@@ -167,4 +172,37 @@ test("a late Xing seek can exhaust physical packets several seconds before the a
 		at = last.start + last.count;
 	}
 	assert.equal(ordinal(last) + last.count / samples, 2048);
+});
+
+test("VBR horizon follows alternating 128 and 192 kb/s packets across page boundaries", async (t) => {
+	const data = indexed(),
+		life = new AbortController();
+	t.after(() => life.abort());
+	const calls = [];
+	let offline = false;
+	const head = data.subarray(0, page);
+	const file = rolling(
+		{
+			size: data.length,
+			mime: "audio/mpeg",
+			windowLease: () => ({ signal: life.signal, active: () => true }),
+			async read(at, n) {
+				if (offline) throw Error("offline");
+				calls.push(at);
+				return data.subarray(at, at + n);
+			},
+		},
+		head,
+		life.signal,
+		Object.assign(new EventTarget(), { paused: false, playbackRate: 1 }),
+		new Demand(),
+	);
+	const pages = new Pages(file, head);
+	const stream = await mp3(pages, life.signal);
+	pages.payload();
+	await stream.window(0, life.signal);
+	await wait(35);
+	assert.deepEqual(calls, [data.length - 128, page, 2 * page]);
+	offline = true;
+	for (let i = 1; i <= 31; i++) assert((await stream.window(i * 48000, life.signal)).data.length > 0);
 });

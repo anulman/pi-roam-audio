@@ -76,7 +76,7 @@ function sink(target: Target) {
 	if (target.shared && context && typeof context.setSinkId === "function") return context;
 	if (sessionRoute(target) && typeof target.element?.setSinkId === "function") return target.element;
 }
-function trusted(event: Event) {
+export function trusted(event: Event) {
 	return (
 		event instanceof Event &&
 		event.isTrusted &&
@@ -302,6 +302,9 @@ export class DeviceHub extends EventTarget implements DevicePort {
 		if (!scope) return;
 		const matches = [...this.#voices].filter((item) => same(item.adapter.scope, scope));
 		return matches.length === 1 ? matches[0] : undefined;
+	}
+	recordingInput(handle: string) {
+		return this.#entries.find((row) => row.kind === "input" && row.handle === handle)?.id;
 	}
 	snapshot(scope?: DeviceScope): DeviceSnapshot {
 		const record = this.#voice(scope),

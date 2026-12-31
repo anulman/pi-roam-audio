@@ -5,6 +5,7 @@ import { nativeCue, silenceStart, WorkerStandby } from "./mse-host.ts";
 import { codec, Demand, pump, type StreamStage } from "./mse-pump.ts";
 import { type Chunk, raw } from "./mse-read.ts";
 import { openRange, waveMime } from "./mse-wave.ts";
+import { rolling } from "./mse-window.ts";
 
 export type { StreamStage } from "./mse-pump.ts";
 export class UnsupportedStream extends Error {}
@@ -184,7 +185,7 @@ export class Playlist extends Demand {
 						available: () => slot.file.available?.() !== false,
 						promote: async () => {
 							const header = await slot.header(life);
-							return openRange(slot.file, header, life, level);
+							return openRange(rolling(slot.file, header, life, audio, this), header, life, level);
 						},
 						silence: (restoring) => silenceStart(audio, life, restoring),
 						cue: (end) => {

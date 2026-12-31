@@ -131,3 +131,21 @@ test("WAV never publishes a segment after a pending provider read is cancelled",
 	pending.resolve(new Uint8Array(page));
 	await assert.rejects(result, { name: "AbortError" });
 });
+
+test("WAV time horizon moves with the exact frame stride, including after reset", async () => {
+	for (const depth of [16, 24])
+		for (const channels of [1, 2]) {
+			const { file, first } = fixture(depth, channels);
+			const plans = [];
+			const life = signal();
+			const stream = await openRange({ ...file, advance: (plan) => plans.push(plan) }, first(), life);
+			await stream.segment(0, life);
+			stream.reset();
+			await stream.segment(48, life);
+			const rate = 48000 * channels * (depth / 8);
+			assert.deepEqual(plans, [
+				{ offset: 44, end: 44 + 34 * rate },
+				{ offset: 44 + 48 * rate, end: 44 + 82 * rate },
+			]);
+		}
+});

@@ -80,6 +80,13 @@ export interface Participant {
 	hold?(signal: AbortSignal): boolean;
 	monitor?(signal: AbortSignal, proof: import("./continuity.ts").Monitor): void;
 	readonly devices?: ProviderDevices;
+	record?(
+		event: Event,
+		owner: AbortSignal,
+		handle: string,
+		lost: () => void,
+		frame?: (samples: Float32Array, rate: number) => void,
+	): Promise<import("./duplex/recording.ts").Capture>;
 	openDuplex(signal: AbortSignal): DuplexDriver;
 	preview(signal: AbortSignal, source: Promise<ArrayBuffer>): Promise<void>;
 }

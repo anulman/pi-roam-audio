@@ -2,6 +2,13 @@ import { beginRefill, refill } from "./diagnostics.ts";
 import type { MediaFile, ReadPurpose } from "./driver-contract.ts";
 export const page = 256 * 1024;
 export type Chunk = Uint8Array<ArrayBuffer>;
+export type Horizon = { offset: number } & (
+	| { end: number }
+	| { format: import("./mse-frame.ts").Format; target: number }
+	| { packets: number; probe: number }
+);
+export type RangeInput = MediaFile & { advance?(hint: Horizon): void };
+export const reserveSeconds = 34;
 export function raw(file: MediaFile, offset: number, signal: AbortSignal, purpose: ReadPurpose = "current") {
 	const stop = new AbortController();
 	const running = AbortSignal.any([stop.signal, signal]);

@@ -1,8 +1,12 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { setTimeout as wait } from "node:timers/promises";
 import { openFlac } from "../mse-flac.ts";
+import { frame } from "../mse-frame.ts";
 import { MseGain } from "../mse-gain.ts";
+import { Demand } from "../mse-pump.ts";
 import { page } from "../mse-read.ts";
+import { rolling } from "../mse-window.ts";
 
 function fixture(blocks = 512, sample = 0) {
 	const sampleRate = 44100;
@@ -154,4 +158,64 @@ test("backward seeks skip sync bytes in verbatim 24-bit samples without rescanni
 		}
 		life.abort();
 	}
+});
+
+test("private FLAC plays 30 seconds during provider outage, rewinds and keeps managed gain live", async (t) => {
+	const data = fixture(4200, 10000),
+		life = new AbortController(),
+		playlist = new Demand();
+	const audio = Object.assign(new EventTarget(), { paused: false, playbackRate: 1 });
+	const calls = [];
+	let offline = false;
+	const head = data.subarray(0, page);
+	const file = rolling(
+		{
+			size: data.length,
+			mime: "audio/flac",
+			windowLease: () => ({ signal: life.signal, active: () => true }),
+			async read(offset, n) {
+				if (offline) throw Error("network offline");
+				calls.push(offset);
+				return data.subarray(offset, offset + n);
+			},
+		},
+		head,
+		life.signal,
+		audio,
+		playlist,
+	);
+	const stream = await openFlac(file, head, life.signal, () => playlist.gain);
+	t.after(() => {
+		stream.reset();
+		life.abort();
+	});
+	let at = (await stream.segment(0, life.signal)).end;
+	for (let n = 0; n < 200 && calls.length < 34; n++) await wait(5);
+	assert(calls.length >= 34 && calls.length <= 37);
+	assert.equal(new Set(calls).size, calls.length);
+	offline = true;
+	playlist.voice(true);
+	playlist.level(0.2);
+	assert.deepEqual(playlist.policy, { ahead: 0.34, refill: 0.27 });
+	while (at < 30.2) at = (await stream.segment(at, life.signal)).end;
+	const amplitude = async () => {
+		const segment = await stream.segment(at, life.signal);
+		at = segment.end;
+		const bytes = Buffer.from(segment.data);
+		return frame(bytes.subarray(bytes.readUInt32BE() + 8), {
+			channels: 2,
+			depth: 24,
+			sampleRate: 44100,
+			frames: 4200 * 512,
+			block: 512,
+		}).pcm[0][0];
+	};
+	assert.equal(await amplitude(), 2000);
+	playlist.level(1);
+	for (let n = 0; n < 65; n++) await amplitude();
+	assert((await amplitude()) > 9990);
+	stream.reset();
+	audio.dispatchEvent(new Event("seeking"));
+	const back = await stream.segment(0.3, life.signal);
+	assert(back.start <= 0.3 && back.end > 0.3);
 });
