@@ -13,6 +13,7 @@
 	"files": [
 		"duplex/",
 		"*.tsx",
+		"*.module.css",
 		"*.ts",
 		"plugin.json",
 		"THIRD-PARTY-NOTICES.md",

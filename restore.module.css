@@ -1,0 +1,54 @@
+.card {
+	display: flex;
+	flex-wrap: wrap;
+	align-self: flex-start;
+	align-items: center;
+	gap: 0.5rem 0.75rem;
+	width: min(100%, 36rem);
+	box-sizing: border-box;
+	padding: 0.625rem 0.75rem;
+	color: var(--semantic-color-text-primary);
+	background: var(--semantic-color-background-fill-ghost-neutral-hover);
+	border: 1px solid color-mix(in srgb, currentColor 10%, transparent);
+	border-radius: 1rem;
+	text-align: start;
+	font: var(--semantic-typography-ui-primary);
+	overflow-wrap: anywhere;
+}
+.icon {
+	padding: 0.5rem;
+	box-sizing: content-box;
+	border-radius: 50%;
+	color: var(--semantic-color-text-information);
+	background: var(--semantic-color-background-canvas);
+	flex: none;
+}
+.copy,
+.card output {
+	flex: 1 1 11rem;
+	display: grid;
+	min-width: 0;
+	gap: 0.125rem;
+}
+.copy strong {
+	font-size: 0.9375rem;
+	font-weight: 620;
+	line-height: 1.25;
+}
+.copy span {
+	font-size: 0.8125rem;
+	color: var(--semantic-color-text-secondary);
+	line-height: 1.35;
+}
+.actions {
+	display: flex;
+	align-items: center;
+	gap: var(--semantic-dimension-space-gap-small);
+	margin-inline-start: auto;
+	flex-wrap: wrap;
+}
+.card button {
+	min-height: 2.75rem;
+	padding-inline: 1rem;
+	border-radius: 0.75rem;
+}

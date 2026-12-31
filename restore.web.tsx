@@ -1,10 +1,48 @@
+import { Button } from "@earendil-works/elanor-react";
 import { contribute, type FacetHost, type FacetSelf, type PiRoamPrincipal } from "@earendil-works/pi-roam/v1";
 import { PageConnection, useMe, useRegistry } from "@earendil-works/pi-roam/v1/web";
 import { type ComposerButtonProps, composerPart } from "@earendil-works/pi-roam/v1/web/transcript";
-import { useLayoutEffect, useState } from "react";
+import { useLayoutEffect, useMemo, useState } from "react";
 import type { DeviceHub } from "./devices.ts";
 import { audio } from "./plugin.ts";
-import { choose, matches, type Owner, sameIntent, save, take } from "./restore.ts";
+import styles from "./restore.module.css";
+import { type Bookmark, choose, matches, type Owner, sameIntent, save, take } from "./restore.ts";
+
+const microphone = {
+	open: "Restore with mic on.",
+	muted: "Your microphone will stay muted.",
+	headset: "Your microphone will stay muted until you unmute it here or on your headset.",
+};
+
+function AudioIcon({ voice }: { voice?: Bookmark["voice"] }) {
+	return (
+		<svg
+			className={styles.icon}
+			width="22"
+			height="22"
+			viewBox="0 0 24 24"
+			aria-hidden="true"
+			fill="none"
+			stroke="currentColor"
+			strokeWidth="1.8"
+			strokeLinecap="round"
+			strokeLinejoin="round"
+		>
+			{!voice ? (
+				<path d="M10 17V6l10-2v11M10 17a3 3 0 1 1-3-3h3m10 1a3 3 0 1 1-3-3h3" />
+			) : (
+				<>
+					<path d="M5 10a7 7 0 0 0 11.5 5.4M12 17v4M9 21h6" />
+					{voice === "open" ? (
+						<path d="M16.5 15.4A7 7 0 0 0 19 10M9 10V6a3 3 0 0 1 6 0v4a3 3 0 0 1-6 0Z" />
+					) : (
+						<path d="M3 3l18 18M9 9v1a3 3 0 0 0 4.4 2.65M9.3 4.7A3 3 0 0 1 15 6v3.8M19 10q0 1.5-.6 2.8" />
+					)}
+				</>
+			)}
+		</svg>
+	);
+}
 
 export function installRestore(
 	host: FacetHost<PiRoamPrincipal>,
@@ -72,20 +110,26 @@ export function installRestore(
 			},
 		);
 	});
-	const button = { minHeight: 44, padding: "6px 14px", borderRadius: 10, font: "inherit", cursor: "pointer" };
 	function Restore({ where: { session, conversation } }: ComposerButtonProps) {
 		const me = useMe();
 		const person = me?.kind === "person" ? me.person : undefined;
 		const connected = useRegistry(PageConnection) === "connected";
 		const [, render] = useState(0);
 		const queue = pending?.music ? hub.queue : undefined;
-		const [notice, setNotice] = useState("");
+		const [notice, setNotice] = useState<{ owner: Owner; message: string }>();
+		const owner = useMemo(
+			() =>
+				person && session && conversation !== undefined && connected
+					? { person, session, conversation }
+					: undefined,
+			[person, session, conversation, connected],
+		);
 		useLayoutEffect(() => {
-			if (!person || !session || conversation === undefined || !connected) return;
-			const owner = { person, session, conversation };
-			if (pending && pending.person !== person) clear();
+			if (!owner) return;
+			if (pending && pending.person !== owner.person) clear();
 			const refresh = () => render((v) => v + 1);
 			owners.set(owner, refresh);
+			if (pending && matches(pending, owner)) refresh();
 			checkpoint();
 			const update = () => {
 				if (!pending) return;
@@ -101,62 +145,69 @@ export function installRestore(
 				owners.delete(owner);
 				queueMicrotask(() => {
 					checkpoint();
-					if (pending && matches(pending, owner) && ![...owners.keys()].some((other) => matches(other, owner)))
-						pending = undefined;
+					if (!pending || !matches(pending, owner)) return;
+					if ([...owners.keys()].some((other) => matches(other, owner))) redraw();
+					else pending = undefined;
 				});
 				hub.removeEventListener("change", update);
 			};
-		}, [session, conversation, person, connected, hub, queue]);
-		if (notice)
+		}, [owner, hub, queue]);
+		if (!owner) return null;
+		if (notice?.owner === owner)
 			return (
-				<output>
-					{notice}{" "}
-					<button style={button} type="button" onClick={() => setNotice("")}>
+				<div className={styles.card}>
+					<output>{notice.message}</output>
+					<Button hierarchy="tertiary" data-dismiss="" onClick={() => setNotice(undefined)}>
 						Dismiss
-					</button>
-				</output>
+					</Button>
+				</div>
 			);
 		const item = pending;
-		if (
-			!connected ||
-			!item ||
-			item.person !== person ||
-			item.session !== session ||
-			item.conversation !== conversation
-		)
+		if (!item || !matches(item, owner) || [...owners.keys()].find((other) => matches(other, owner)) !== owner)
 			return null;
-		const { start, play } = hub.resume(item, item.voice, item.music);
-		const label = [
-			item.voice ? `Voice (${item.voice === "muted" ? "muted" : "mic on"}${start ? "" : ", unavailable"})` : "",
-			item.music ? `Music${play ? "" : " (unavailable)"}` : "",
-		]
-			.filter(Boolean)
-			.join(" and ");
-
+		const { start, play } = hub.resume(item, item.voice, item.music, item);
+		const title = item.voice ? (item.music ? "Voice and Music" : "Voice") : "Music";
 		return (
-			<div data-audio-restore="" style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
-				<span style={{ flexBasis: "100%" }}>{label}</span>
-				<button
-					type="button"
-					style={button}
-					data-restore=""
-					disabled={!start && !play}
-					onClick={({ nativeEvent: e }) => {
-						if (!e.isTrusted || !e.currentTarget || document.visibilityState !== "visible" || pending !== item)
-							return;
-						clear();
-						const failed = [];
-						if (item.music && !play?.(e)) failed.push("Music");
-						if (item.voice && !start?.(e)) failed.push("Voice");
-						if (failed.length) setNotice(`${failed.join(" and ")} not restored.`);
-					}}
-				>
-					Restore
-				</button>
-				<button style={button} type="button" data-dismiss="" onClick={clear}>
-					Dismiss
-				</button>
-			</div>
+			<section className={styles.card} data-audio-restore="" aria-label="Restore audio">
+				<AudioIcon voice={item.voice} />
+				<div className={styles.copy}>
+					<strong>{title}</strong>
+					{item.voice && start ? (
+						<span>{microphone[item.voice]}</span>
+					) : (
+						play && <span>Continue playback on this device.</span>
+					)}
+					{item.voice && !start && <span>Voice unavailable.</span>}
+					{item.music && !play && <span>Music unavailable.</span>}
+					{item.output && (start || play) && <span>Check your speaker if audio doesn’t start.</span>}
+				</div>
+				<div className={styles.actions}>
+					<Button
+						data-restore=""
+						disabled={!start && !play}
+						onClick={({ nativeEvent: e }) => {
+							if (!e.isTrusted || !e.currentTarget || document.visibilityState !== "visible" || pending !== item)
+								return;
+							clear();
+							const failed = [];
+							if (item.music && !play?.(e)) failed.push("Music");
+							if (item.voice && !start?.(e)) failed.push("Voice");
+							if (failed.length) setNotice({ owner, message: `${failed.join(" and ")} not restored.` });
+						}}
+					>
+						Restore
+					</Button>
+					<Button
+						hierarchy="tertiary"
+						data-dismiss=""
+						onClick={() => {
+							if (pending === item) clear();
+						}}
+					>
+						Dismiss
+					</Button>
+				</div>
+			</section>
 		);
 	}
 	composerPart(self, { slot: "below", part: audio.id("restore"), component: Restore });
