@@ -1,5 +1,6 @@
 import { beginRefill, refill } from "./diagnostics.ts";
 import type { MediaFile } from "./driver-contract.ts";
+import { compressed, decoder } from "./mse-compressed.ts";
 import type { Input, Output, Tick } from "./mse-link.ts";
 import type { Demand, StreamStage } from "./mse-pump.ts";
 import { type Chunk, page } from "./mse-read.ts";
@@ -80,6 +81,7 @@ export class WorkerStandby {
 	#handle?: MediaSourceHandle;
 	#unsupported = false;
 	#wave = false;
+	#compressed = false;
 	clear() {
 		this.#worker?.terminate();
 		this.#worker = undefined;
@@ -104,6 +106,7 @@ export class WorkerStandby {
 				if (this.#worker !== worker) return;
 				if (data.type !== "ready") return fail();
 				this.#wave = data.pcmWave === true;
+				this.#compressed = data.compressed === true;
 				this.#handle = data.handle;
 			};
 			worker.onerror = worker.onmessageerror = () => {
@@ -115,7 +118,7 @@ export class WorkerStandby {
 		}
 	}
 	take(mime: string) {
-		if (mime === waveMime && !this.#wave) return;
+		if ((mime === waveMime && !this.#wave) || (compressed(mime) && !this.#compressed)) return;
 		const worker = this.#worker,
 			handle = this.#handle;
 		if (!worker || !handle) return;
@@ -157,7 +160,14 @@ class StreamWorker {
 		const send = (message: Input) => {
 			if (life.aborted) return;
 			const bytes = message.type === "head" || message.type === "page" ? message.data : undefined;
-			worker.postMessage(message, bytes ? [bytes.buffer] : []);
+			worker.postMessage(
+				message,
+				bytes
+					? [bytes.buffer]
+					: message.type === "samples" && message.samples
+						? message.samples.map((channel) => channel.buffer)
+						: [],
+			);
 		};
 		let epoch = 0;
 		let restoring = initial > 0;
@@ -222,38 +232,53 @@ class StreamWorker {
 		const fail = () => {
 			if (!life.aborted) failed();
 		};
-		const fetchPage = async ({ offset, length, epoch: stamp, id, purpose }: Extract<Output, { type: "read" }>) => {
+		const decode = decoder();
+		const supply = async (request: Extract<Output, { type: "decode" | "read" }>) => {
+			const { id, epoch: stamp } = request;
 			if (stamp !== epoch) return;
 			if (!available() || audio.playbackRate === 0) return update("hold");
-			if (audio.paused && !audio.seeking && purpose === "prefetch") return update("pause");
+			if (read && !read.signal.aborted) return fail();
 			const { file } = slot;
-			if (
-				!Number.isSafeInteger(offset) ||
-				offset < 0 ||
-				length <= 0 ||
-				length !== Math.min(page, file.size - offset) ||
-				(read && !read.signal.aborted)
-			)
-				return fail();
+			if (request.type === "decode") {
+				if (!compressed(file.mime)) return fail();
+			} else {
+				const { offset, length, purpose } = request;
+				if (audio.paused && !audio.seeking && purpose === "prefetch") return update("pause");
+				if (
+					!Number.isSafeInteger(offset) ||
+					offset < 0 ||
+					length <= 0 ||
+					length !== Math.min(page, file.size - offset)
+				)
+					return fail();
+			}
 			const op = new AbortController();
 			read = op;
 			const signal = AbortSignal.any([op.signal, life]);
-			const finish = beginRefill(`audio.pending.${purpose}`, signal);
-			refill(`audio.read.${purpose}`);
+			const active = () => !signal.aborted && available() && audio.playbackRate !== 0;
+			const purpose = request.type === "read" ? request.purpose : undefined;
+			const finish = purpose && beginRefill(`audio.pending.${purpose}`, signal);
 			try {
-				const result = await file.read(offset, length, signal, purpose);
-				if (!signal.aborted && available() && audio.playbackRate !== 0 && result.length === length) {
-					finish?.(`audio.read.${purpose}-ok`, "audio.more.read");
-					return send({ type: "page", id, data: new Uint8Array(result) });
+				if (request.type === "decode") {
+					const samples = await decode(request, signal);
+					if (active()) return send({ type: "samples", id, samples });
+				} else {
+					const { offset, length, purpose } = request;
+					refill(`audio.read.${purpose}`);
+					const result = await file.read(offset, length, signal, purpose);
+					if (active() && result.length === length) {
+						finish?.(`audio.read.${purpose}-ok`, "audio.more.read");
+						return send({ type: "page", id, data: new Uint8Array(result) });
+					}
 				}
 			} catch {
 			} finally {
 				if (read === op) read = undefined;
 			}
-			finish?.(`audio.read.${purpose}-${signal.aborted ? "abort" : "failed"}`);
+			if (purpose) finish?.(`audio.read.${purpose}-${signal.aborted ? "abort" : "failed"}`);
 			if (!signal.aborted) {
-				if (!available() || audio.playbackRate === 0) update("hold");
-				else send({ type: "page", id });
+				if (!active()) update("hold");
+				else send(request.type === "read" ? { type: "page", id } : { type: "samples", id });
 			}
 		};
 		worker.onerror = worker.onmessageerror = fail;
@@ -268,8 +293,9 @@ class StreamWorker {
 					case "error":
 						fail();
 						break;
+					case "decode":
 					case "read":
-						void fetchPage(data).catch(fail);
+						void supply(data).catch(fail);
 						break;
 					case "cancel":
 						read?.abort();
@@ -300,6 +326,7 @@ class StreamWorker {
 				if (available())
 					send({
 						type: "head",
+						...(compressed(slot.file.mime) ? { compressed: slot.file.mime } : {}),
 						...(slot.file.mime === waveMime ? { pcmWave: true as const } : {}),
 						data: new Uint8Array(data),
 						size: slot.file.size,

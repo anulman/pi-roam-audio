@@ -1,4 +1,5 @@
 import type { MediaFile } from "./driver-contract.ts";
+import { compressed, compressedSource, type Decode, decoder } from "./mse-compressed.ts";
 import { openFlac, Pages } from "./mse-flac.ts";
 import { valid } from "./mse-frame.ts";
 import { MseGain } from "./mse-gain.ts";
@@ -44,29 +45,19 @@ export function acceptsWave(header: Uint8Array, size: number) {
 		return false;
 	}
 }
-export async function openRange(file: MediaFile, head: Chunk, signal: AbortSignal, level?: () => number) {
-	if (file.mime !== waveMime) return openFlac(file, head, signal, level);
-	signal.throwIfAborted();
-	const pages = new Pages(file, head);
+function waveSource(pages: Pages, head: Chunk) {
 	const { channels, sampleRate, depth, stride, frames, gain } = wave(head, pages.file.size);
-	const info = new Uint8Array(34),
-		meta = new DataView(info.buffer);
-	meta.setUint32(10, (sampleRate << 12) | ((channels - 1) << 9) | ((depth - 1) << 4));
-	meta.setUint32(14, frames);
-	let sequence = 1;
 	return {
-		config: gain.init(info),
-		duration: frames / sampleRate,
+		channels,
+		sampleRate,
+		depth,
+		frames,
+		gain,
 		reset() {
 			pages.reset();
 		},
-		async segment(seconds: number, stop: AbortSignal, _refill = false, initial = false) {
-			stop.throwIfAborted();
-			const at = Math.min(frames - 1, initial ? Math.floor(seconds * sampleRate) : Math.round(seconds * sampleRate));
-			valid(Number.isSafeInteger(at) && at >= 0);
-			const first = Math.floor(at / gain.block) * gain.block,
-				count = Math.min(frames - first, gain.block * (level ? 3 : 32)),
-				bytes = count * stride;
+		async read(first: number, count: number, stop: AbortSignal) {
+			const bytes = count * stride;
 			const data = await pages.view(headerBytes + first * stride, bytes, stop);
 			stop.throwIfAborted();
 			valid(data.length >= bytes);
@@ -77,8 +68,45 @@ export async function openRange(file: MediaFile, head: Chunk, signal: AbortSigna
 					pcm[c][i] =
 						depth === 16 ? view.getInt16(o, true) : view.getUint16(o, true) + (view.getInt8(o + 2) << 16);
 				}
+			return pcm;
+		},
+	};
+}
+export async function openRange(
+	file: MediaFile,
+	head: Chunk,
+	signal: AbortSignal,
+	level?: () => number,
+	decode: Decode = decoder(),
+) {
+	if (file.mime !== waveMime && !compressed(file.mime)) return openFlac(file, head, signal, level);
+	signal.throwIfAborted();
+	const pages = new Pages(file, head);
+	const source = file.mime === waveMime ? waveSource(pages, head) : await compressedSource(pages, signal, decode);
+	const { channels, sampleRate, depth, frames, gain } = source;
+	const info = new Uint8Array(34),
+		meta = new DataView(info.buffer);
+	meta.setUint32(10, (sampleRate << 12) | ((channels - 1) << 9) | ((depth - 1) << 4) | Math.floor(frames / 2 ** 32));
+	meta.setUint32(14, frames);
+	let sequence = 1;
+	return {
+		config: gain.init(info),
+		duration: frames / sampleRate,
+		reset() {
+			source.reset();
+		},
+		async segment(seconds: number, stop: AbortSignal, _refill = false, initial = false) {
+			stop.throwIfAborted();
+			const at = Math.min(frames - 1, initial ? Math.floor(seconds * sampleRate) : Math.round(seconds * sampleRate));
+			valid(Number.isSafeInteger(at) && at >= 0);
+			const first = Math.floor(at / gain.block) * gain.block;
+			const requested = Math.min(frames - first, gain.block * (level ? 3 : 32));
+			const pcm = await source.read(first, requested, stop);
+			stop.throwIfAborted();
+			const count = pcm[0].length;
+			valid(count > 0);
 			gain.target(level?.() ?? 1);
-			const packets = gain.pack({ start: first, count, bytes, pcm });
+			const packets = gain.pack({ start: first, count, bytes: 0, pcm });
 			return {
 				start: first / sampleRate,
 				end: (first + count) / sampleRate,

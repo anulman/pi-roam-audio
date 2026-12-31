@@ -1,3 +1,4 @@
+import type { Decode, Samples } from "./mse-compressed.ts";
 import type { Input, Output, Tick } from "./mse-link.ts";
 import { codec, Demand, pump } from "./mse-pump.ts";
 import type { Chunk } from "./mse-read.ts";
@@ -5,14 +6,18 @@ import { openRange, waveMime } from "./mse-wave.ts";
 import { estimate, refillDelay, supportedRate } from "./rate.ts";
 
 const port = globalThis as unknown as Pick<Worker, "onmessage" | "postMessage">;
-const send = (message: Output) => port.postMessage(message, message.type === "ready" ? [message.handle] : []);
+const send = (message: Output) =>
+	port.postMessage(
+		message,
+		message.type === "ready" ? [message.handle] : message.type === "decode" ? [message.data.buffer] : [],
+	);
 const playlist = new Demand();
 const life = new AbortController();
 let source: MediaSource;
 const opened = Promise.withResolvers<void>();
 const head = Promise.withResolvers<Extract<Input, { type: "head" }>>();
 const silence = Promise.withResolvers<void>();
-let pending: { id: number; finish: (data?: Chunk) => void } | undefined,
+let pending: { id: number; finish: (data?: Chunk | Samples) => void } | undefined,
 	id = 0;
 function fail() {
 	if (!life.signal.aborted) {
@@ -36,7 +41,7 @@ function prepare(managed: boolean) {
 		},
 		{ once: true },
 	);
-	send({ type: "ready", handle, pcmWave: true });
+	send({ type: "ready", handle, pcmWave: true, compressed: true });
 }
 class Clock extends EventTarget {
 	at = 0;
@@ -113,6 +118,31 @@ class Clock extends EventTarget {
 	}
 }
 const clock = new Clock();
+function request<T extends Chunk | Samples>(signal: AbortSignal, post: (id: number) => void) {
+	return new Promise<T>((resolve, reject) => {
+		signal.throwIfAborted();
+		const token = ++id;
+		const abort = () => {
+			if (pending?.id === token) {
+				pending = undefined;
+				send({ type: "cancel" });
+				reject(signal.reason);
+			}
+		};
+		pending = {
+			id: token,
+			finish(data) {
+				signal.removeEventListener("abort", abort);
+				if (data) resolve(data as T);
+				else reject(Error("Stream input unavailable"));
+			},
+		};
+		signal.addEventListener("abort", abort, { once: true });
+		post(token);
+	});
+}
+const decode: Decode = (input, signal) =>
+	request<Samples>(signal, (id) => send({ ...input, type: "decode", epoch: clock.epoch, id }));
 async function start({ initial, inline, tick }: Extract<Input, { type: "start" }>) {
 	clock.update(tick);
 	await opened.promise;
@@ -123,38 +153,21 @@ async function start({ initial, inline, tick }: Extract<Input, { type: "start" }
 			audio: clock,
 			available: () => clock.playbackRate !== 0,
 			async promote() {
-				const { data, size, pcmWave } = await head.promise;
+				const { data, size, pcmWave, compressed } = await head.promise;
 				return openRange(
 					{
 						size,
-						mime: pcmWave ? waveMime : "audio/flac",
+						mime: compressed ?? (pcmWave ? waveMime : "audio/flac"),
 						read(offset, length, signal, purpose = "current") {
-							return new Promise<Chunk>((resolve, reject) => {
-								signal.throwIfAborted();
-								const request = ++id;
-								const abort = () => {
-									if (pending?.id === request) {
-										pending = undefined;
-										send({ type: "cancel" });
-										reject(signal.reason);
-									}
-								};
-								pending = {
-									id: request,
-									finish(data) {
-										signal.removeEventListener("abort", abort);
-										if (data) resolve(data);
-										else reject(Error("Page unavailable"));
-									},
-								};
-								signal.addEventListener("abort", abort, { once: true });
-								send({ type: "read", id: request, epoch: clock.epoch, offset, length, purpose });
-							});
+							return request<Chunk>(signal, (id) =>
+								send({ type: "read", id, epoch: clock.epoch, offset, length, purpose }),
+							);
 						},
 					},
 					data,
 					life.signal,
 					level,
+					decode,
 				);
 			},
 			silence() {
@@ -188,9 +201,10 @@ port.onmessage = ({ data }: MessageEvent<Input>) => {
 		case "tick":
 			clock.update(data.tick);
 			break;
+		case "samples":
 		case "page":
 			if (pending?.id === data.id) {
-				pending.finish(data.data);
+				pending.finish(data.type === "page" ? data.data : data.samples);
 				pending = undefined;
 			}
 			break;

@@ -345,3 +345,52 @@ for (const pcmWave of [false, true])
 		assert.deepEqual(Object.keys(msg).sort(), ["data", "pcmWave", "size", "type"]);
 		assert.equal(msg.pcmWave, true);
 	});
+for (const action of ["complete", "stop", "pause", "hold", "withdraw"])
+	test(`bounded native decoding rechecks authorization on ${action}`, async (t) => {
+		const { worker, current, open, audio, queue, stop, events } = fixture(t);
+		const pending = Promise.withResolvers();
+		const source = new Float32Array(1152).fill(0.5);
+		const previous = globalThis.OfflineAudioContext;
+		t.after(() => {
+			if (previous) globalThis.OfflineAudioContext = previous;
+			else delete globalThis.OfflineAudioContext;
+		});
+		globalThis.OfflineAudioContext = class {
+			sampleRate = 48000;
+			async decodeAudioData() {
+				await pending.promise;
+				return { sampleRate: 48000, numberOfChannels: 2, length: 1152, getChannelData: () => source };
+			}
+		};
+		current.mime = "audio/mpeg";
+		const handle = {};
+		worker.reply({ type: "ready", handle, compressed: true });
+		assert.equal(open(), handle);
+		await settle();
+		const head = worker.messages.find((m) => m.type === "head");
+		assert.deepEqual(Object.keys(head).sort(), ["compressed", "data", "size", "type"]);
+		assert.equal(head.compressed, "audio/mpeg");
+		worker.reply({
+			type: "decode",
+			id: 7,
+			epoch: 0,
+			sampleRate: 48000,
+			channels: 2,
+			count: 1152,
+			data: new Uint8Array(384),
+		});
+		if (action === "stop") stop.abort();
+		if (action === "pause") {
+			audio.paused = true;
+			audio.dispatchEvent(new Event("pause"));
+		}
+		if (action === "hold") queue.quarantine(true);
+		if (action === "withdraw") current.available = () => false;
+		pending.resolve();
+		await settle();
+		const msgs = worker.messages.filter((m) => m.type === "samples");
+		assert.equal(msgs.length, action === "complete" ? 1 : 0);
+		assert.equal(source.length, 1152);
+		assert.deepEqual(events, []);
+		if (msgs.length) assert.deepEqual(msgs[0].samples, [source, source]);
+	});

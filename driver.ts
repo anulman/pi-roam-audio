@@ -4,9 +4,18 @@ import type { OutputLease } from "./contract.web.ts";
 import { NativeControls } from "./controls.ts";
 import type { DeviceHub } from "./devices.ts";
 import { diag, diagnosticsActive, refill, samplePending } from "./diagnostics.ts";
-import type { Driver, DriverCommand, DriverEventName, Item, Selection, Snapshot } from "./driver-contract.ts";
+import type {
+	Driver,
+	DriverCommand,
+	DriverEventName,
+	Item,
+	MediaFile,
+	Selection,
+	Snapshot,
+} from "./driver-contract.ts";
 import { sessionInterrupted, systemPaused } from "./hold.ts";
 import { UnsupportedStream } from "./mse.ts";
+import { acceptsCompressed } from "./mse-compressed.ts";
 import { acceptsFlac } from "./mse-flac.ts";
 import { acceptsWave } from "./mse-wave.ts";
 import { PreparedAudio } from "./prime.ts";
@@ -90,6 +99,10 @@ export function createDriver(
 		position,
 		acceptsFlac,
 		acceptsWave,
+		acceptsCompressed: async (file: MediaFile, stop: AbortSignal) => {
+			const live = () => !signal.aborted && current() && (!continuity || continuity.state === "live");
+			return live() && (await acceptsCompressed(file, AbortSignal.any([signal, stop]))) && live();
+		},
 		preparedRoute: () => player.preparedRoute(),
 		voiceOutput: () => (continuity && continuity.state !== "live" ? "held" : player.voiceOutput()),
 		listen: listeners(player, () => !signal.aborted && current()),

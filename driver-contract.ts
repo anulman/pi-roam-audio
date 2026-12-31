@@ -86,6 +86,7 @@ export interface Driver extends EventTarget {
 	voiceOutput?(): "idle" | "solo" | "pending" | "shared" | "held";
 	preparedRoute?(): "range" | "blob" | undefined;
 	acceptsFlac?(header: Uint8Array): boolean;
+	acceptsCompressed?(file: MediaFile, signal: AbortSignal): Promise<boolean>;
 	acceptsWave?(header: Uint8Array, size: number): boolean;
 	listen?(initial: TransportView, prior?: Listener): Listener | undefined;
 	position?(clock: Clock, duration: number, now: number): number;

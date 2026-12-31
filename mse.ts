@@ -1,5 +1,6 @@
 import { refill as trace } from "./diagnostics.ts";
 import type { MediaFile, Selection } from "./driver-contract.ts";
+import { compressed } from "./mse-compressed.ts";
 import { nativeCue, silenceStart, WorkerStandby } from "./mse-host.ts";
 import { codec, Demand, pump, type StreamStage } from "./mse-pump.ts";
 import { type Chunk, raw } from "./mse-read.ts";
@@ -10,7 +11,9 @@ export class UnsupportedStream extends Error {}
 
 const managed = () => (window as Window & { ManagedMediaSource?: typeof MediaSource }).ManagedMediaSource;
 function rangeType(mime: string) {
-	return mime === "audio/flac" || mime === waveMime;
+	return (
+		mime === "audio/flac" || mime === waveMime || (compressed(mime) && typeof OfflineAudioContext !== "undefined")
+	);
 }
 function engine(mime: string) {
 	if (!rangeType(mime)) return;
