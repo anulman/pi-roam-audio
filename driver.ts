@@ -31,6 +31,8 @@ import { prepareBackground } from "./voice-bed.ts";
 type VoiceLease = {
 	background: VoiceBackground;
 	idle?: (defer: boolean) => void;
+	stoppedMusic?: boolean;
+	pausedBeforeBed?: boolean;
 	lease: AbortController;
 	muted?: () => AbortSignal | undefined;
 	mutedSession?: () => object | undefined;
@@ -409,6 +411,7 @@ class Transport {
 		pending?.abort();
 	}
 	#stop(next?: Selection) {
+		if (this.#track && !next && this.#voice) this.#voice.stoppedMusic = true;
 		const shared = this.#output?.shared;
 		const pausedHere = this.#voice?.background.stop();
 		if (pausedHere && next && shared) shared.primerPaused = true;
@@ -551,14 +554,16 @@ class Transport {
 						element.loop
 					)
 						return;
+					const media = element.ownerDocument.defaultView?.navigator.mediaSession;
 					if (track) {
 						if (track.phase !== "paused" && track.phase !== "ended" && track.phase !== "error") return;
 						if (track.reason === "denied" || track.reason === "hidden-denied") return;
 
-						const media = element.ownerDocument.defaultView?.navigator.mediaSession;
 						if (media?.metadata && !this.#controls.owns(track.key)) return;
 					}
-					if (track || defer || document.visibilityState !== "hidden") {
+					const returning = !!track || !!voice.stoppedMusic || document.visibilityState !== "hidden";
+					voice.pausedBeforeBed = returning && media?.playbackState === "paused";
+					if (returning) {
 						if (!handback) return;
 						handback();
 					}
@@ -579,11 +584,20 @@ class Transport {
 						element.load();
 						diag("audio.stream.release");
 					}
+					const parked = track;
+					const item = parked?.items.current;
 					const started = voice.background.start(
 						element,
 						shared.context,
 						owner,
-						() => this.#track === track && valid(),
+						() => this.#track === parked && valid(),
+						(signal, playing) => {
+							if (!parked || parked.phase !== "paused") return;
+							this.#controls.pauseDuring(parked.key, signal, () => {
+								if (playing() && parked.parked && parked.phase === "paused" && parked.items.current === item)
+									this.dispatch({ type: "play" });
+							});
+						},
 					);
 					if (started) shared.primerPaused = false;
 				};
@@ -1264,6 +1278,9 @@ class Transport {
 			position < 0
 		)
 			return false;
+		// Silence cannot upgrade a prior native pause into permission for a new selection.
+		if (intent === "play" && !visible() && this.#voice?.pausedBeforeBed && this.#voice.background.active)
+			return false;
 		const first = intent !== "move";
 		if (from === undefined) this.prepare(intent === "request" && !this.#track);
 		if (!this.#output) return false;
@@ -1297,6 +1314,11 @@ class Transport {
 		seconds?: number,
 	) => {
 		const track = this.#track;
+		if (name === "stop") {
+			if (!track || !this.#live() || !this.#controls.owns(track.key)) return;
+			this.#announce("native-stop");
+			if (this.#track !== track) return;
+		}
 		if (name === "play" && this.#speakerBlocked()) return;
 		const ctx = this.#output?.shared?.context;
 		if (

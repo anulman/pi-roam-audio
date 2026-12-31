@@ -111,7 +111,20 @@ export class NativeControls {
 			}
 		} catch {}
 	}
-	#bind(claim: Claim, type: MediaSessionAction, name: Parameters<Action>[0]) {
+	pauseDuring(key: object, signal: AbortSignal, resume: () => void) {
+		const claim = this.#claim;
+		if (!claim || !this.owns(key) || signal.aborted) return;
+		// Rotate Pause on both edges so a delayed callback cannot acquire a new meaning.
+		this.#bind(claim, "pause", "pause", resume);
+		signal.addEventListener(
+			"abort",
+			() => {
+				if (this.#claim === claim && owns(claim)) this.#bind(claim, "pause", "pause");
+			},
+			{ once: true },
+		);
+	}
+	#bind(claim: Claim, type: MediaSessionAction, name: Parameters<Action>[0], override?: () => void) {
 		const handler: MediaSessionActionHandler = (details) => {
 			diag(`audio.controls.${name}`);
 			const current = this.#claim;
@@ -119,6 +132,7 @@ export class NativeControls {
 				diag("audio.controls.stale");
 				return;
 			}
+			if (override) return override();
 			const { snapshot, action } = current;
 			if (name === "seek") {
 				const time = details?.seekTime;

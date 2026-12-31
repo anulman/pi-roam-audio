@@ -10,6 +10,9 @@ function silence() {
 export class VoiceBackground {
 	#end?: () => boolean;
 	#disabled = false;
+	get active() {
+		return !!this.#end;
+	}
 	get available() {
 		return !this.#disabled && !this.#end;
 	}
@@ -20,7 +23,13 @@ export class VoiceBackground {
 		this.#disabled = true;
 		this.stop();
 	};
-	start(element: HTMLAudioElement, context: AudioContext, owner: AbortSignal, current: () => boolean) {
+	start(
+		element: HTMLAudioElement,
+		context: AudioContext,
+		owner: AbortSignal,
+		current: () => boolean,
+		onPlaying?: (life: AbortSignal, playing: () => boolean) => void,
+	) {
 		const route = session();
 		const valid = () =>
 			!owner.aborted &&
@@ -62,17 +71,18 @@ export class VoiceBackground {
 			diag("audio.background.stop");
 			return paused;
 		};
+		const intact = () =>
+			!signal.aborted &&
+			valid() &&
+			element.src === url &&
+			element.loop &&
+			!element.paused &&
+			!element.ended &&
+			!element.muted &&
+			!element.error &&
+			element.volume !== 0;
 		const check = () => {
-			if (
-				!valid() ||
-				element.src !== url ||
-				element.paused ||
-				element.ended ||
-				element.muted ||
-				element.error ||
-				element.volume === 0
-			)
-				this.disable();
+			if (!intact()) this.disable();
 		};
 		const denied = () => {
 			if (!signal.aborted) {
@@ -96,6 +106,15 @@ export class VoiceBackground {
 				if (!signal.aborted) {
 					confirmed = true;
 					diag("audio.background.playing");
+					onPlaying?.(
+						signal,
+						() =>
+							intact() &&
+							element.playbackRate !== 0 &&
+							element.readyState >= 2 &&
+							element.ownerDocument.defaultView?.navigator.mediaSession === media &&
+							media?.playbackState !== "paused",
+					);
 				}
 			}, denied);
 			return true;
