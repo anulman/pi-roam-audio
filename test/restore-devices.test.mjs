@@ -235,16 +235,19 @@ test("recovery verifies a trusted choice on the stopped renderer and still needs
 	assert.equal(await f.port.activate("output", new Event("click"), row.handle), "gesture");
 	f.el.setSinkId = async () => {};
 	assert.equal(await f.port.activate("output", click(), row.handle), "failed");
+	assert.equal(f.port.snapshot().currentOutput, undefined);
 	assert(!f.play());
 	f.el.setSinkId = async (id) => {
 		f.el.sinkId = id;
 	};
 	assert.equal(await f.port.activate("output", click(), row.handle), "requested");
+	assert.equal(f.port.snapshot().currentOutput, speaker.label);
 	assert(!f.log.includes("play"));
 	assert(f.play());
 	await tick();
 	assert.equal(f.client.snapshot().phase, "playing");
 	f.el.sinkId = "another";
+	assert.equal(f.port.snapshot().currentOutput, undefined);
 	f.action("nexttrack");
 	assert.equal(f.client.snapshot().id, "A");
 });
