@@ -4,7 +4,7 @@ import { openFlac } from "../mse-flac.ts";
 import { MseGain } from "../mse-gain.ts";
 import { page } from "../mse-read.ts";
 
-function silence(blocks = 512) {
+function fixture(blocks = 512, sample = 0) {
 	const sampleRate = 44100;
 	const frames = 512 * blocks;
 	const head = Buffer.alloc(42);
@@ -15,12 +15,12 @@ function silence(blocks = 512) {
 	head.writeUInt32BE((sampleRate << 12) | (1 << 9) | (23 << 4), 18);
 	head.writeUInt32BE(frames, 22);
 	const gain = new MseGain({ sampleRate, frames, depth: 24, channels: 2, block: 512 });
-	const pcm = [new Int32Array(frames), new Int32Array(frames)];
+	const pcm = [new Int32Array(frames).fill(sample), new Int32Array(frames).fill(sample)];
 	return Buffer.concat([head, ...gain.pack({ start: 0, count: frames, pcm }).map((p) => p.data)]);
 }
 
 test("cold seek can feed the next 650ms from one range while its successor is pending", async () => {
-	const data = silence();
+	const data = fixture();
 	const life = new AbortController();
 	const hold = Promise.withResolvers();
 	const pending = [];
@@ -58,7 +58,7 @@ test("cold seek can feed the next 650ms from one range while its successor is pe
 
 for (const playing of [true, false])
 	test(`inline ranges stop at the compressed window, playing=${playing}`, async () => {
-		const data = silence(1024);
+		const data = fixture(1024);
 		const calls = [];
 		const life = new AbortController();
 		const file = {
@@ -81,7 +81,7 @@ for (const playing of [true, false])
 	});
 
 test("a failed speculative range cannot discard earlier complete pages or start retries", async () => {
-	const data = silence();
+	const data = fixture();
 	const life = new AbortController();
 	const offsets = [];
 	const file = {
@@ -105,7 +105,7 @@ test("a failed speculative range cannot discard earlier complete pages or start 
 });
 
 test("reset aborts the sole speculative pull and ignores its late reply", async () => {
-	const data = silence();
+	const data = fixture();
 	const life = new AbortController();
 	const hold = Promise.withResolvers();
 	const requests = [];
@@ -130,4 +130,28 @@ test("reset aborts the sole speculative pull and ignores its late reply", async 
 	assert(resumed.start <= 3.47 && resumed.end > 3.47);
 	assert(requests[2].offset > 3 * page && !requests[2].signal.aborted);
 	life.abort();
+});
+
+test("backward seeks skip sync bytes in verbatim 24-bit samples without rescanning the file", async () => {
+	const data = fixture(4096, -2048);
+	for (const gain of [undefined, () => 1]) {
+		const life = new AbortController();
+		const offsets = [];
+		const file = {
+			size: data.length,
+			async read(offset, count) {
+				offsets.push(offset);
+				return data.subarray(offset, offset + count);
+			},
+		};
+		const stream = await openFlac(file, data.subarray(0, page), life.signal, gain);
+		for (const target of [44, 36]) {
+			offsets.length = 0;
+			const result = await stream.segment(target, life.signal, false, false, false);
+			assert(result.start <= target && result.end > target);
+			assert(offsets.length <= 2 && offsets.every((offset) => offset > 8 * 1024 * 1024));
+			stream.reset();
+		}
+		life.abort();
+	}
 });
