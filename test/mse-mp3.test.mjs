@@ -151,3 +151,20 @@ test("mono Info may use a different bitrate from padded 44.1 kHz CBR packets", a
 		assert.equal(ordinal(w) * samples, w.start);
 	}
 });
+
+test("a late Xing seek can exhaust physical packets several seconds before the advertised end", async () => {
+	const data = indexed();
+	for (let i = 1; i < 100; i++) data[52 + i] = Math.min(255, data[52 + i] + 40);
+	const source = stored(data);
+	const stream = await mp3(source, signal);
+	let at = 36 * 48000;
+	let last;
+	while (at < stream.frames) {
+		const before = source.reads.length;
+		last = await stream.window(at, signal);
+		assert.ok(last.start + last.count > at);
+		assert.ok(source.reads.length - before <= 7);
+		at = last.start + last.count;
+	}
+	assert.equal(ordinal(last) + last.count / samples, 2048);
+});

@@ -1,5 +1,6 @@
 import type { Compressed } from "./mse-compressed.ts";
 import type { Pages } from "./mse-flac.ts";
+import { page } from "./mse-read.ts";
 
 const samples = 1152;
 const rates = [44100, 48000, 32000];
@@ -130,24 +131,34 @@ export async function mp3(pages: Pages, signal: AbortSignal): Promise<Compressed
 			}
 			return { offset: base + i, approx: false };
 		}
-		if (toc && packets - n <= 128) {
+		// For ordinary jumps only count backwards near EOF. If the Xing estimate
+		// overshot, allow up to four pages of packet headers to repair the tail.
+		if (toc && (anchor || packets - n <= 128)) {
 			const from = Math.max(base, end - (packets - n + 2) * maxPacket);
-			const tail = await pages.view(from, end - from, s);
+			check(end - from <= 4 * page);
 			const offsets: number[] = [];
-			for (let i = 0; i < end - from; ) {
-				const len = length(tail, i);
-				if (len && i + len <= end - from) {
-					offsets.push(from + i);
-					i += len;
-				} else {
-					offsets.length = 0;
-					i++;
+			let off = from;
+			while (off < end) {
+				const tail = await pages.view(off, Math.min(page, end - off), s);
+				s.throwIfAborted();
+				check(tail.length >= Math.min(page, end - off));
+				let i = 0;
+				while (i + 4 <= tail.length && off + i < end) {
+					const len = length(tail, i);
+					if (len && off + i + len <= end) {
+						offsets.push(off + i);
+						i += len;
+					} else {
+						offsets.length = 0;
+						i++;
+					}
 				}
+				check(i > 0);
+				off += i;
 			}
 			check(offsets.length >= packets - n);
 			return { offset: offsets[offsets.length - (packets - n)], approx: false };
 		}
-		check(!anchor);
 		let guess = base + n * stride;
 		if (toc) {
 			const percent = (n * 100) / packets,
