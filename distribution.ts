@@ -46,6 +46,13 @@ function engine(sources: readonly Source[]) {
 	if (new Set(sources.map((row) => (row.kind === "git" ? row.url : row.name))).size !== sources.length) return;
 	return sources.find((row) => row.id === repository || row.id === npmAudio);
 }
+// Older Audio understands the primary tuple. Never combine a provider pin from one release with the other's Audio pin.
+function clientMarkers(input: Source, marker: object) {
+	if (input.id !== npmMusic && input.id !== gitMusic) return [marker];
+	const current = field(marker, "current");
+	if (!current || typeof current !== "object" || !Object.isFrozen(current)) return [marker];
+	return [marker, current];
+}
 export function compatible(sources: readonly Source[], provider: string, client: string, from: object, to: object) {
 	if (sources.length !== 3 || from === to) return false;
 	const self = engine(sources);
@@ -60,14 +67,17 @@ export function compatible(sources: readonly Source[], provider: string, client:
 	)
 		return false;
 	try {
-		const pin = field(to, "provider");
-		return (
-			accepts(self, output, from) &&
-			accepts(self, input, to) &&
-			field(pin, "id") === output.id &&
-			field(pin, "url") === output.url &&
-			field(pin, "commit") === output.commit
-		);
+		if (!accepts(self, output, from)) return false;
+		return clientMarkers(input, to).some((marker) => {
+			const pin = field(marker, "provider");
+			return (
+				accepts(self, input, marker) &&
+				field(marker, "audio") === field(from, "audio") &&
+				field(pin, "id") === output.id &&
+				field(pin, "url") === output.url &&
+				field(pin, "commit") === output.commit
+			);
+		});
 	} catch {
 		return false;
 	}
@@ -78,7 +88,7 @@ export function standalone(sources: readonly Source[], client: string, marker: o
 		input = sources.find((row) => row.id === client);
 	if (!self || !input || client === self.id) return false;
 	try {
-		return accepts(self, input, marker);
+		return clientMarkers(input, marker).some((candidate) => accepts(self, input, candidate));
 	} catch {
 		return false;
 	}

@@ -81,3 +81,26 @@ test("never admit stale, conflicting or unsupported rows or a Music provider", (
 	assert(!providers.read(providers.compose(table)));
 	assert.equal(clients.read(clients.compose(table)).get(npmMusic), to);
 });
+
+test("a new Music client advertises two whole pairs, never crossed or mutable pins", () => {
+	const audio = row(repository, "audio"),
+		music = row(npmMusic, "music", "0.18.1");
+	const next = "2".repeat(40);
+	const newer = (item) => ({ ...item, running: { ...item.running, commit: next } });
+	const current = Object.freeze({ ...to, audio: next, provider: Object.freeze({ ...to.provider, commit: next }) });
+	const both = Object.freeze({ ...to, current });
+	const match = (a, v, key, client = both) =>
+		compatible(eligible(listed(a, v, music), ["self", gitVoice, npmMusic]), gitVoice, npmMusic, key, client);
+	const nextKey = Object.freeze({ ...from, audio: next });
+	assert(match(audio, voice, from));
+	assert(match(newer(audio), newer(voice), nextKey));
+	assert(!match(newer(audio), voice, nextKey));
+	assert(!match(audio, newer(voice), from));
+	assert(!match(newer(audio), newer(voice), nextKey, to));
+	assert(!match(newer(audio), newer(voice), nextKey, Object.freeze({ ...to, current: { ...current } })));
+	const npm = row(npmAudio, "audio", "0.10.1");
+	assert(match(npm, voice, from));
+	assert(match(npm, newer(voice), nextKey));
+	assert(!match(npm, voice, nextKey));
+	assert(standalone(eligible(listed(newer(audio), music), ["self", npmMusic]), npmMusic, both));
+});
