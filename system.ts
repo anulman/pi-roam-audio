@@ -92,6 +92,7 @@ export function voiceSystem(
 				try {
 					checkSpeaker = await output(owned, signal);
 					check();
+					checkSpeaker();
 				} catch (error) {
 					if (owned) close(owned);
 					throw error;

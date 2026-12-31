@@ -13,8 +13,10 @@ import type {
 } from "./device-contract.ts";
 import type { Bookmark } from "./restore.ts";
 
-type RestoreOutput = (renderer: AudioContext | HTMLAudioElement, signal: AbortSignal) => Promise<() => void>;
+type Renderer = AudioContext | HTMLAudioElement;
+type RestoreOutput = (renderer: Renderer, signal: AbortSignal) => Promise<() => void>;
 type Target = {
+	recovery?: boolean;
 	element?: HTMLAudioElement & { webkitShowPlaybackTargetPicker?(): void };
 	shared: boolean;
 	context?: AudioContext;
@@ -54,8 +56,7 @@ function view(target?: Target) {
 			win.document === owner &&
 			win.origin === window.origin &&
 			win.isSecureContext &&
-			!element.paused &&
-			!element.ended
+			(target.recovery || (!element.paused && !element.ended))
 		)
 			return win;
 	} catch {
@@ -135,10 +136,11 @@ export class DeviceHub extends EventTarget implements DevicePort {
 		if (!this.#enabled) return {};
 		const record = this.#voice(scope);
 		const queue = this.#queue;
-		const output = devices?.output ? this.#restoreSink(devices.output) : undefined;
 		const life = this.#watch;
+		if (!life) return {};
+		const output = devices?.output ? this.#restoreSink(devices.output, life.signal) : undefined;
 		const restore = (run: (e: Event) => boolean) => (e: Event) => {
-			if (!life || life.signal.aborted || !trusted(e)) return false;
+			if (life.signal.aborted || !trusted(e)) return false;
 			this.#restoringOutput = output;
 			try {
 				return run(e);
@@ -153,7 +155,7 @@ export class DeviceHub extends EventTarget implements DevicePort {
 						if (devices?.input && record.selected === undefined && !this.#selectInput(record, devices.input, e))
 							return false;
 						return (
-							!life?.signal.aborted &&
+							!life.signal.aborted &&
 							this.#voice(scope) === record &&
 							record.adapter.start(e, voice === "headset" ? voice : voice === "muted")
 						);
@@ -181,33 +183,69 @@ export class DeviceHub extends EventTarget implements DevicePort {
 	get restoringOutput() {
 		return this.#restoringOutput;
 	}
-	#restoreSink(id: string): RestoreOutput {
+	#requireSpeaker = false;
+	#binding = new WeakSet<Renderer>();
+	#confirming = false;
+	get requiresSpeaker() {
+		return this.#requireSpeaker;
+	}
+	outputBlocked(renderer?: Renderer) {
+		if (!this.#requireSpeaker) return false;
+		const id = renderer && this.#requested.get(renderer);
+		return !id || !renderer || this.#confirming || this.#busy || (renderer as { sinkId?: unknown }).sinkId !== id;
+	}
+	#restoreSink(id: string, life: AbortSignal): RestoreOutput {
 		const bindings: Promise<void>[] = [];
-		const life = this.#watch;
-		return async (renderer, signal) => {
-			const target = renderer as { setSinkId?(id: string): Promise<void>; sinkId?: unknown };
-			const unavailable = new Error(
-				"Previous speaker unavailable. Choose an output in system settings and start again.",
-			);
-			const check = () => {
-				if (target.sinkId !== id || signal.aborted || life?.signal.aborted || !visible()) throw unavailable;
-			};
-			const bind = async () => {
-				if (!target.setSinkId) throw unavailable;
-				await target.setSinkId(id);
-				check();
-			};
-			bindings.push(bind());
-			// Music and Voice register their renderers during the same Restore click. Neither can play until both bind.
-			await Promise.resolve();
+		const signals = [life];
+		const renderers = new Set<Renderer>();
+		const unavailable = new Error("Previous speaker unavailable. Check system output and restart.");
+		const check = () => {
+			if (signals.some((signal) => signal.aborted) || !visible()) throw unavailable;
+			for (const renderer of renderers) if ((renderer as { sinkId?: unknown }).sinkId !== id) throw unavailable;
+		};
+		const bind = async (renderer: Renderer) => {
+			const target = renderer as { setSinkId?(id: string): Promise<void> };
+			if (!target.setSinkId || this.#binding.has(renderer)) throw unavailable;
+			this.#binding.add(renderer);
 			try {
-				await Promise.all(bindings);
+				await target.setSinkId(id);
+			} finally {
+				this.#binding.delete(renderer);
+				if (!this.#confirming) this.#emit();
+			}
+		};
+		const awaitRestoreBindings = async () => {
+			this.#confirming = true;
+			await Promise.resolve();
+			const cancel = AbortSignal.any([...signals, AbortSignal.timeout(10000)]);
+			const stopped = Promise.withResolvers<void>();
+			const abort = () => stopped.reject(unavailable);
+			if (cancel.aborted) abort();
+			else cancel.addEventListener("abort", abort, { once: true });
+			try {
+				await Promise.race([Promise.all(bindings), stopped.promise]);
+				check();
+				for (const renderer of renderers) this.#requested.set(renderer, id);
+				return check;
 			} catch {
 				throw unavailable;
+			} finally {
+				cancel.removeEventListener("abort", abort);
+				this.#confirming = false;
+				this.#emit();
 			}
-			check();
-			this.#requested.set(renderer, id);
-			return check;
+		};
+		let ready: Promise<() => void> | undefined;
+		return (renderer, signal) => {
+			this.#requireSpeaker = true;
+			signals.push(signal);
+			if (!renderers.has(renderer)) {
+				renderers.add(renderer);
+				this.#requested.delete(renderer);
+				bindings.push(bind(renderer));
+			}
+			ready ??= awaitRestoreBindings();
+			return ready;
 		};
 	}
 	#target?: Target;
@@ -259,6 +297,7 @@ export class DeviceHub extends EventTarget implements DevicePort {
 	reset() {
 		this.dispatchEvent(new Event("reset"));
 		this.#voices.clear();
+		this.#requireSpeaker = false;
 		this.#target = this.#duplex = this.#player = undefined;
 		this.#queue = undefined;
 		this.#offer = undefined;
@@ -279,6 +318,8 @@ export class DeviceHub extends EventTarget implements DevicePort {
 		const canSelectOutput = !!(
 			active &&
 			renderer &&
+			!this.#confirming &&
+			!this.#binding.has(renderer) &&
 			this.#entries.some((item) => item.kind === "output" && this.#destinationIds.has(item.id))
 		);
 		const voice = adapter?.phase() ?? "unavailable";
@@ -299,8 +340,10 @@ export class DeviceHub extends EventTarget implements DevicePort {
 			devices,
 			voice,
 			route: target ? (target.shared ? "shared" : "direct") : "none",
+			outputBlocked: this.outputBlocked(renderer),
 			canPick: !!(
 				active &&
+				!target?.recovery &&
 				target &&
 				sessionRoute(target) &&
 				target.element &&
@@ -426,18 +469,22 @@ export class DeviceHub extends EventTarget implements DevicePort {
 					try {
 						const renderer = sink(target);
 						if (!renderer?.setSinkId) return "unsupported";
+						if (this.#confirming || this.#binding.has(renderer)) return "busy";
 						await renderer.setSinkId(row.id);
 						if (
+							life.signal.aborted ||
 							this.#target !== target ||
 							!view(target) ||
 							!this.#entries.some((item) => item.handle === row.handle)
 						)
 							return "stale";
+						if (this.#requireSpeaker && (renderer as { sinkId?: unknown }).sinkId !== row.id) return "failed";
 						this.#requested.set(renderer, row.id);
 						this.#emit();
 						return "requested";
 					} finally {
 						this.#busy = false;
+						if (this.#requireSpeaker) this.#emit();
 					}
 				}
 				return "unavailable";

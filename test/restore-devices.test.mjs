@@ -50,7 +50,7 @@ test("only explicit devices follow a live owner across reload, never the reporte
 	assert(!start(click()));
 });
 
-for (const outcome of ["ok", "denied", "wrong", "unsupported", "revoked"]) {
+for (const outcome of ["ok", "denied", "wrong", "unsupported", "revoked", "changed"]) {
 	test(`both outputs bind before microphone access or music playback: ${outcome}`, async (t) => {
 		const hub = new DeviceHub();
 		const f = transport(hub);
@@ -101,6 +101,7 @@ for (const outcome of ["ok", "denied", "wrong", "unsupported", "revoked"]) {
 		assert.deepEqual(captures, []);
 		assert(!f.log.includes("play"));
 		if (outcome === "revoked") f.grant.abort();
+		if (outcome === "changed") f.el.sinkId = "other";
 		pending.resolve();
 		await done;
 		await new Promise((resolve) => setImmediate(resolve));
@@ -156,3 +157,120 @@ test("a browser returning another microphone stops that track without reading, s
 	assert.deepEqual(requests, [{ exact: mic.deviceId }]);
 	assert.deepEqual(events, ["stop"]);
 });
+
+const tick = () => new Promise((resolve) => setImmediate(resolve));
+function restoreMusic(t, agent = false) {
+	const hub = new DeviceHub();
+	const f = transport(hub);
+	hub.enable();
+	const gate = Promise.withResolvers();
+	f.el.setSinkId = async (id) => {
+		await gate.promise;
+		f.el.sinkId = id;
+	};
+	const port = f.client.devices;
+	port.attachResume({ ready: () => true, play: f.play }, f.grant.signal);
+	if (agent) port.attachPlayer(() => f.play, f.grant.signal, scope);
+	const { play } = hub.resume(scope, undefined, { id: "cue", agent }, { output: speaker.deviceId });
+	t.after(() => {
+		gate.resolve();
+		f.grant.abort();
+	});
+	return { ...f, gate, port, restore: () => play(click()) };
+}
+
+for (const end of ["success", "denial", "pause", "stop", "timeout"]) {
+	test(`speaker restore refuses competing starts without replay: ${end}`, async (t) => {
+		const timeout = new AbortController();
+		if (end === "timeout") t.mock.method(AbortSignal, "timeout", () => timeout.signal);
+		const f = restoreMusic(t, end === "success");
+		assert(f.restore());
+		await tick();
+		if (end === "pause" || end === "stop") assert(f.client.dispatch({ type: end }));
+		if (end === "timeout") {
+			timeout.abort();
+			await tick();
+			assert.equal(f.client.snapshot().phase, "error");
+		}
+		for (const type of ["next", "previous", "play", "seek"]) assert(!f.client.dispatch({ type, position: 10 }));
+		assert(!f.play());
+		assert(!f.log.includes("play"));
+		if (end === "denial") f.gate.reject(Error());
+		else f.gate.resolve();
+		await tick();
+		assert.equal(f.log.filter((x) => x === "play").length, end === "success" ? 1 : 0);
+		if (end === "success") {
+			assert.equal(f.client.snapshot().id, "A");
+			assert(f.client.dispatch({ type: "next" }));
+			await tick();
+			assert.equal(f.client.snapshot().id, "B");
+		} else assert(!f.play());
+	});
+}
+
+test("a synchronous open failure cancels the speaker wait even before the abort listener runs", async (t) => {
+	const f = restoreMusic(t);
+	f.frame.open = () => {
+		throw Error("invalid media");
+	};
+	assert(!f.restore());
+	await tick();
+	f.gate.resolve();
+	await tick();
+	assert(!f.log.includes("play"));
+});
+
+test("recovery verifies a trusted choice on the stopped renderer and still needs Play", async (t) => {
+	const f = restoreMusic(t);
+	Object.assign(window, { navigator, document, isSecureContext: true, origin: "https://example.invalid" });
+	document.defaultView = window;
+	f.el.ownerDocument = document;
+	navigator.mediaDevices = { enumerateDevices: async () => [speaker] };
+	assert(f.restore());
+	f.gate.reject(Error());
+	await tick();
+	await f.port.refresh();
+	const row = f.port.snapshot().devices[0];
+	assert(row.selectable);
+	assert.equal(await f.port.activate("output", new Event("click"), row.handle), "gesture");
+	f.el.setSinkId = async () => {};
+	assert.equal(await f.port.activate("output", click(), row.handle), "failed");
+	assert(!f.play());
+	f.el.setSinkId = async (id) => {
+		f.el.sinkId = id;
+	};
+	assert.equal(await f.port.activate("output", click(), row.handle), "requested");
+	assert(!f.log.includes("play"));
+	assert(f.play());
+	await tick();
+	assert.equal(f.client.snapshot().phase, "playing");
+	f.el.sinkId = "another";
+	f.action("nexttrack");
+	assert.equal(f.client.snapshot().id, "A");
+});
+
+for (const inline of [false, true]) {
+	test(`starting Voice does not move restored playback to a default graph (inline ${inline})`, async (t) => {
+		const f = restoreMusic(t);
+		if (inline)
+			f.frame.queue = {
+				inline,
+				select() {},
+				playing() {},
+				voice() {},
+				level() {},
+				addEventListener() {},
+				quarantine() {},
+			};
+		assert(f.restore());
+		f.gate.resolve();
+		await tick();
+		const lease = f.begin();
+		lease.attach(f.ctx);
+		await tick();
+		assert(!f.log.includes("attach"));
+		assert.equal(f.el.sinkId, speaker.deviceId);
+		assert.equal(f.client.snapshot().phase, "playing");
+		assert.equal(f.log.filter((x) => x === "play").length, 1);
+	});
+}

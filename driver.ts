@@ -340,15 +340,20 @@ class Transport {
 			);
 		} else this.#controls.dispose();
 		const output = this.#output;
+		const recovery = !!this.#devices?.requiresSpeaker && track?.phase !== "playing";
 		this.#devices?.renderer(
-			output && track && track.phase === "playing"
+			output && (recovery || track?.phase === "playing")
 				? {
-						key: track.key,
+						key: recovery ? output : track!.key,
+						recovery,
 						element: output.element,
 						shared: !!output.shared?.gain,
 						context: output.shared?.context,
 						current: () =>
-							this.#live() && this.#track === track && !track.stream.signal.aborted && track.phase === "playing",
+							this.#live() &&
+							this.#output === output &&
+							(recovery ||
+								(this.#track === track && track?.phase === "playing" && !track.stream.signal.aborted)),
 					}
 				: undefined,
 		);
@@ -558,6 +563,7 @@ class Transport {
 				let gain: GainNode | undefined;
 				const native = this.#track?.native ?? !this.#policy.ranges;
 				if (native || !this.#top?.queue?.inline) {
+					if (direct && this.#devices?.outputBlocked(context)) return detach();
 					const node = context.createGain();
 					gain = node;
 					const source = context.createMediaElementSource(element);
@@ -761,6 +767,10 @@ class Transport {
 		this.#output?.element.pause();
 		this.#phase(track, "error", reason);
 	}
+	#speakerBlocked() {
+		const output = this.#output;
+		return this.#devices?.outputBlocked(output?.shared?.gain ? output.shared.context : output?.element);
+	}
 	#play(track: Track, first: boolean, transfer = false) {
 		const output = this.#output;
 		if (
@@ -774,10 +784,12 @@ class Transport {
 			return false;
 		const { element, shared } = output;
 		if (shared && shared.context.state !== "running") return false;
+		if (this.#speakerBlocked()) return false;
 		if (this.#pending || track.phase === "playing") return true;
 		const pending = new AbortController();
 		this.#pending = pending;
 		const signal = pending.signal;
+		let speaker: Promise<() => void> | undefined;
 		try {
 			const foreground = visible();
 			const guard = first && !foreground;
@@ -808,6 +820,7 @@ class Transport {
 				},
 				{ once: true, signal },
 			);
+			speaker = this.#devices?.restoringOutput?.(shared?.gain ? shared.context : element, signal);
 			const attached = element.srcObject || element.src;
 			let restore = !attached && this.#top?.queue && !track.items.current.blob ? track.position : 0;
 			track.restoring = restore > 0;
@@ -835,6 +848,7 @@ class Transport {
 					if (track.position > 0 && !restore) element.currentTime = track.position;
 				}
 				if (!this.#setRate(element, this.#rate)) throw Error("Playback rate unavailable");
+				if (this.#speakerBlocked()) throw Error();
 				diag("audio.start.invoke");
 				return element.play();
 			};
@@ -876,7 +890,6 @@ class Transport {
 					? item.resolve(lifetime, this.preparedRoute(), acceptsFlac).then(load)
 					: load();
 			if (!attached && !open) throw Error();
-			const speaker = this.#devices?.restoringOutput?.(shared?.gain ? shared.context : element, signal);
 			const promise = speaker
 				? Promise.all([open, speaker]).then(([url, check]) => {
 						check();
@@ -920,6 +933,7 @@ class Transport {
 			);
 			return true;
 		} catch (error) {
+			void speaker?.catch(() => {});
 			this.#fail(track, error instanceof UnsupportedStream ? "unsupported" : "unavailable");
 			return false;
 		}
@@ -929,6 +943,7 @@ class Transport {
 		this.#continuation = undefined;
 		const context = this.#output?.shared?.context;
 		if (
+			!this.#speakerBlocked() &&
 			!this.#held &&
 			track.items.current.available?.() !== false &&
 			held?.track === track &&
@@ -1079,7 +1094,10 @@ class Transport {
 	prepare() {
 		if (!this.#live() || this.#output || this.#lease || !activeGesture()) return;
 		const element = this.#top?.createAudio();
-		if (element) this.#output = { element };
+		if (element) {
+			this.#output = { element };
+			if (this.#devices?.requiresSpeaker) this.#emit();
+		}
 	}
 	#select(items: Selection, position: number, play: boolean, first: boolean) {
 		if (
@@ -1112,6 +1130,7 @@ class Transport {
 		seconds?: number,
 	) => {
 		const track = this.#track;
+		if (name === "play" && this.#speakerBlocked()) return;
 		const ctx = this.#output?.shared?.context;
 		if (
 			!this.#held &&
@@ -1135,6 +1154,14 @@ class Transport {
 	};
 	dispatch(command: DriverCommand): boolean {
 		if (!this.#live()) return false;
+		if (
+			(command.type === "play" ||
+				command.type === "next" ||
+				command.type === "previous" ||
+				command.type === "seek") &&
+			this.#speakerBlocked()
+		)
+			return false;
 		if (command.type === "rate") {
 			const { rate } = command;
 			if (!supportedRate(rate)) return false;
