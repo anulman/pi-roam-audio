@@ -112,7 +112,7 @@ export class Playlist extends Demand {
 			this.#playing = false;
 			this.#current = current;
 		}
-		const files = [current, items?.next, items?.previous].filter(
+		const files: (MediaFile | undefined)[] = [current, items?.next, items?.previous].filter(
 			(file) => file === current || file?.mime === "audio/flac",
 		);
 		for (const [file, slot] of this.#slots)
