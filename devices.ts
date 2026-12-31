@@ -23,7 +23,7 @@ type Target = {
 	key: object;
 	current: () => boolean;
 };
-type Entry = { id: string; kind: DeviceKind; handle: string; label: string };
+type Entry = { id: string; kind: DeviceKind; handle: string; label: string; named?: boolean };
 type Offer = Parameters<ClientDevices["attachPlayer"]>[0];
 type Voice = { adapter: VoiceDevices; selected?: string; reset?: Entry; captured?: string; version: number };
 const remoteDisabled = (element: HTMLAudioElement) =>
@@ -330,6 +330,7 @@ export class DeviceHub extends EventTarget implements DevicePort {
 				kind,
 				label,
 				handle,
+				...(kind === "output" && id === "default" ? { systemDefault: true } : {}),
 				selectable: kind === "input" ? canSelectInput : canSelectOutput && this.#destinationIds.has(id),
 				active: kind === "input" && record?.captured === id,
 				requested: kind === "input" ? record?.selected === id : !!renderer && this.#requested.get(renderer) === id,
@@ -409,6 +410,7 @@ export class DeviceHub extends EventTarget implements DevicePort {
 					id,
 					handle: prior?.handle ?? crypto.randomUUID(),
 					label: display,
+					named: !!label,
 				});
 			}
 			this.#entries = entries;
@@ -480,11 +482,10 @@ export class DeviceHub extends EventTarget implements DevicePort {
 							return "stale";
 						if (this.#requireSpeaker && (renderer as { sinkId?: unknown }).sinkId !== row.id) return "failed";
 						this.#requested.set(renderer, row.id);
-						this.#emit();
 						return "requested";
 					} finally {
 						this.#busy = false;
-						if (this.#requireSpeaker) this.#emit();
+						this.#emit();
 					}
 				}
 				return "unavailable";
@@ -522,6 +523,15 @@ export class DeviceHub extends EventTarget implements DevicePort {
 		this.#emit();
 		if (target && this.#status !== "idle" && visible()) void this.refresh();
 	}
+	#currentOutput() {
+		const target = this.#target;
+		if (!target || !visible() || this.#busy || this.#confirming || !view(target)) return;
+		const renderer = sink(target);
+		if (!renderer || this.#binding.has(renderer) || this.outputBlocked(renderer)) return;
+		const id = (renderer as { sinkId?: unknown }).sinkId;
+		if (typeof id !== "string" || !id || id === "default" || !this.#destinationIds.has(id)) return;
+		return this.#entries.find((row) => row.kind === "output" && row.id === id && row.named)?.label;
+	}
 	#port(signal: AbortSignal, current: () => boolean, kind: DeviceKind): DevicePort {
 		const usable = () => !signal.aborted && current();
 		const allowed = (action: DeviceAction) =>
@@ -532,6 +542,7 @@ export class DeviceHub extends EventTarget implements DevicePort {
 				const state = this.snapshot(kind === "input" && live ? scope : undefined);
 				return {
 					...state,
+					...(live && kind === "output" ? { currentOutput: this.#currentOutput() } : {}),
 					status: live ? state.status : "stale",
 					devices: live ? state.devices.filter((row) => row.kind === kind) : [],
 					canPick: live && kind === "output" && state.canPick,

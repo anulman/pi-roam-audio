@@ -116,3 +116,44 @@ test("the running graph owns shared selection even when no native track plays", 
 	grant.abort();
 	assert(!hub.snapshot().canSelectOutput);
 });
+
+test("only the live output port labels an exact known sink without discovery", async () => {
+	const { hub, grant, el, target, calls, voice, mediaDevices } = setup();
+	const port = hub.client(
+		grant.signal,
+		() => true,
+		() => {},
+	);
+	hub.renderer(target);
+	el.sinkId = speaker.deviceId;
+	assert.equal(port.snapshot().currentOutput, undefined);
+	assert.deepEqual(calls, []);
+	await port.refresh();
+	assert.equal(port.snapshot().currentOutput, "Headphones");
+	assert.equal(voice.snapshot().currentOutput, undefined);
+	assert.equal(hub.snapshot().currentOutput, undefined);
+	assert(!JSON.stringify(port.snapshot()).includes("private-"));
+	for (const id of ["", undefined, {}, "other", "default"]) {
+		el.sinkId = id;
+		assert.equal(port.snapshot().currentOutput, undefined);
+	}
+	el.sinkId = speaker.deviceId;
+	el.paused = true;
+	assert.equal(port.snapshot().currentOutput, undefined);
+	el.paused = false;
+	document.visibilityState = "hidden";
+	assert.equal(port.snapshot().currentOutput, undefined);
+	document.visibilityState = "visible";
+	assert.deepEqual(calls, ["list"]);
+	for (const label of ["", speaker.deviceId, speaker.groupId]) {
+		mediaDevices.enumerateDevices = async () => [{ ...speaker, label }];
+		await port.refresh();
+		assert.equal(port.snapshot().currentOutput, undefined);
+	}
+	mediaDevices.enumerateDevices = async () => [speaker, { ...speaker, deviceId: "default", label: "Default" }];
+	await port.refresh();
+	assert(port.snapshot().devices[1].systemDefault);
+	assert.equal(port.snapshot().currentOutput, "Headphones");
+	grant.abort();
+	assert.equal(port.snapshot().currentOutput, undefined);
+});
