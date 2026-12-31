@@ -17,8 +17,7 @@ class Click extends Event {
 const click = () => new Click("click");
 
 test("only explicit devices follow a live owner across reload, never the reported default", async () => {
-	const { hub, target, voice, adapter, phase, calls } = setup();
-	adapter.muted = () => "headset";
+	const { hub, target, voice, phase, calls } = setup();
 	hub.renderer(target);
 	phase("active");
 	voice.captured(scope, mic.deviceId);
@@ -40,7 +39,11 @@ test("only explicit devices follow a live owner across reload, never the reporte
 	assert(!hub.checkpoint(scope).input);
 	assert.equal(calls.at(-1), "");
 	const fresh = setup();
-	fresh.adapter.muted = () => true;
+	const startVoice = fresh.adapter.start;
+	fresh.adapter.start = (event, ...options) => {
+		assert.deepEqual(options, []);
+		return startVoice(event);
+	};
 	const { start } = fresh.hub.resume(scope, saved.voice, undefined, saved);
 	assert(!start(new Event("click")));
 	assert.deepEqual(fresh.calls, []);
@@ -83,7 +86,6 @@ for (const outcome of ["ok", "denied", "wrong", "unsupported", "revoked", "chang
 				scope,
 				canStart: () => true,
 				phase: () => "stopped",
-				muted: () => true,
 				start() {
 					capture = system.capture({});
 					return true;
@@ -92,7 +94,7 @@ for (const outcome of ["ok", "denied", "wrong", "unsupported", "revoked", "chang
 			signal,
 		);
 		hub.client(signal, current, () => {}).attachResume({ ready: () => true, play: f.play }, signal);
-		const { start, play } = hub.resume(scope, "muted", { id: "queue", agent: false }, { output: speaker.deviceId });
+		const { start, play } = hub.resume(scope, true, { id: "queue", agent: false }, { output: speaker.deviceId });
 		assert.deepEqual(f.log, []);
 		assert(play(click()));
 		assert(start(click()));
@@ -143,16 +145,15 @@ test("a browser returning another microphone stops that track without reading, s
 		),
 	);
 	let input, capture;
-	adapter.muted = () => true;
 	adapter.select = (id) => {
 		input = id;
 		return true;
 	};
-	adapter.start = (_, muted) => {
-		capture = duplex.start({ trace: () => () => {}, emit: (e) => events.push(e.type) }, input, muted);
+	adapter.start = () => {
+		capture = duplex.start({ trace: () => () => {}, emit: (e) => events.push(e.type) }, input);
 		return true;
 	};
-	assert(hub.resume(scope, "muted", undefined, { input: mic.deviceId }).start(click()));
+	assert(hub.resume(scope, true, undefined, { input: mic.deviceId }).start(click()));
 	await assert.rejects(capture, { name: "OverconstrainedError" });
 	assert.deepEqual(requests, [{ exact: mic.deviceId }]);
 	assert.deepEqual(events, ["stop"]);

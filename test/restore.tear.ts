@@ -5,18 +5,15 @@ const actions = ["open", "mute", "stop", "closing", "invalid", "suspend", "enabl
 const model = host({
 	async open() {
 		const f = setup();
-		let muted = false;
 		let enabled = true;
 		let phase = "stopped";
 		let valid = true;
-		f.adapter.muted = () => muted;
 		return {
 			step(event: (typeof actions)[number]) {
 				switch (event) {
 					case "open":
 					case "mute":
 						phase = "active";
-						muted = event === "mute";
 						f.phase(phase);
 						break;
 					case "stop":
@@ -43,8 +40,8 @@ const model = host({
 						break;
 				}
 				const saved = f.hub.checkpoint(scope);
-				const expected = valid && enabled && phase === "active" ? (muted ? "muted" : "open") : undefined;
-				assert(saved?.voice === expected, "only active voice, with original mute state");
+				const expected = valid && enabled && phase === "active" ? true : undefined;
+				assert(saved?.voice === expected, "only active voice, without mute history");
 				assert(!f.calls.length, "no ambient audio");
 			},
 			close: () => f.hub.reset(),

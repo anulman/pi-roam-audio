@@ -149,7 +149,7 @@ class Duplex implements DuplexDriver {
 			case "unblock":
 				return this.#unblock();
 			case "mute":
-				return this.#setMuted(command.muted, command.headset === true);
+				return this.#setMuted(command.muted, false);
 			case "return":
 				return this.#activation.rejoin();
 			case "deny":
@@ -481,9 +481,6 @@ class Duplex implements DuplexDriver {
 		}
 	}
 
-	get headsetMuted() {
-		return this.#muted && this.#deviceMuted;
-	}
 	get inputRequested() {
 		return !this.#muted || this.#joining;
 	}

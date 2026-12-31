@@ -111,9 +111,7 @@ export class DeviceHub extends EventTarget implements DevicePort {
 	checkpoint(scope: DeviceScope) {
 		if (!this.#enabled) return;
 		const record = this.#voice(scope);
-		const adapter = record?.adapter;
-		const muted = adapter?.phase() === "active" ? adapter.muted?.() : undefined;
-		const voice: Bookmark["voice"] = typeof muted === "boolean" ? (muted ? "muted" : "open") : muted;
+		const voice = record?.adapter.phase() === "active" ? (true as const) : undefined;
 		const current = this.#queue?.playing();
 		const music = current?.agent && (!this.#playerScope || !same(scope, this.#playerScope)) ? undefined : current;
 		if (!voice && !music) return;
@@ -149,16 +147,12 @@ export class DeviceHub extends EventTarget implements DevicePort {
 			}
 		};
 		const start =
-			voice && record?.adapter.muted && record.adapter.canStart()
+			voice === true && record?.adapter.canStart()
 				? restore((e) => {
 						if (this.#voice(scope) !== record || !record.adapter.canStart()) return false;
 						if (devices?.input && record.selected === undefined && !this.#selectInput(record, devices.input, e))
 							return false;
-						return (
-							!life.signal.aborted &&
-							this.#voice(scope) === record &&
-							record.adapter.start(e, voice === "headset" ? voice : voice === "muted")
-						);
+						return !life.signal.aborted && this.#voice(scope) === record && record.adapter.start(e);
 					})
 				: undefined;
 		const play =

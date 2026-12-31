@@ -3,13 +3,13 @@ export type Bookmark = DeviceScope & {
 	person: string;
 	input?: string;
 	output?: string;
-	voice?: "muted" | "headset" | "open";
+	voice?: true;
 	music?: { id: string; agent: boolean };
 };
 const key = "anulman.audio.reload";
-export function save(bookmark: Bookmark | undefined, departing = false) {
+export function save(bookmark: Bookmark | undefined) {
 	try {
-		if (bookmark) sessionStorage.setItem(key, JSON.stringify({ ...bookmark, departing }));
+		if (bookmark) sessionStorage.setItem(key, JSON.stringify(bookmark));
 		else sessionStorage.removeItem(key);
 	} catch {
 		try {
@@ -25,9 +25,9 @@ export function take(): Bookmark | undefined {
 		const discarded =
 			typeof document !== "undefined" && (document as Document & { wasDiscarded?: boolean }).wasDiscarded;
 		if (!item || (!discarded && nav?.type !== "reload")) return;
-		const { person, session, conversation, voice, music, input, output, departing } = JSON.parse(item);
+		const { person, session, conversation, voice, music, input, output } = JSON.parse(item);
 		if (typeof person !== "string" || typeof session !== "string" || typeof conversation !== "string") return;
-		if (voice !== undefined && voice !== "muted" && voice !== "headset" && voice !== "open") return;
+		if (voice !== undefined && voice !== true && voice !== "muted" && voice !== "headset" && voice !== "open") return;
 		if (music !== undefined && (typeof music?.id !== "string" || typeof music.agent !== "boolean")) return;
 		if (input !== undefined && (!voice || typeof input !== "string" || !input)) return;
 		if (output !== undefined && (typeof output !== "string" || !output)) return;
@@ -38,7 +38,7 @@ export function take(): Bookmark | undefined {
 				conversation,
 				...(input && { input }),
 				...(output && { output }),
-				voice: voice && (discarded || departing !== true) ? "muted" : voice,
+				voice: voice ? true : undefined,
 				music,
 			};
 	} catch {}

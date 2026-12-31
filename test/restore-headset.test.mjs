@@ -3,16 +3,16 @@ import test from "node:test";
 import { muted } from "./interruption-fixture.mjs";
 
 for (const mode of ["voice", "idle", "playing"]) {
-	test(`restored headset mute needs a fresh action and first live sample in ${mode}`, async (t) => {
+	test(`new Voice respects a fresh headset mute before the first sample in ${mode}`, async (t) => {
 		const prior = await muted(mode, true);
 		const stale = prior.handlers.get("togglemicrophone");
 		prior.close();
-		const f = await muted(mode, false, false, true);
+		const f = await muted(mode, false, false);
 		t.after(f.close);
-		f.action("togglemicrophone", { isActivating: true });
-		assert(!f.duplex.inputRequested);
-		f.duplex.dispatch({ type: "mute", muted: true, headset: true });
+		assert(!f.duplex.muted && f.duplex.inputRequested);
+		f.action("togglemicrophone", { isActivating: false });
 		stale({ isActivating: true });
+		f.stale({ inputBuffer: { getChannelData: () => assert.fail("stale microphone read") } });
 		assert(!f.duplex.inputRequested);
 		assert(f.duplex.muted);
 		assert(!f.events.includes("input"));

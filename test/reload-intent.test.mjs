@@ -14,7 +14,7 @@ test("consume a reload snapshot only once, never on ordinary navigation", (t) =>
 		},
 		configurable: true,
 	});
-	const state = { ...scope, person: "alice", voice: "muted", music: { id: "bookmark", agent: true } };
+	const state = { ...scope, person: "alice", voice: true, music: { id: "bookmark", agent: true } };
 	save(state);
 	assert.deepEqual(take(), state);
 	assert.equal(take(), undefined);
@@ -27,21 +27,19 @@ test("consume a reload snapshot only once, never on ordinary navigation", (t) =>
 		save({ ...explicit, ...invalid });
 		assert.equal(take(), undefined);
 	}
-	const headset = { ...state, voice: "headset" };
-	save(headset, true);
-	assert.deepEqual(take(), headset);
-	save(headset);
-	assert.deepEqual(take(), state);
-	const open = { ...state, voice: "open" };
-	save(open);
-	assert.deepEqual(take(), state);
-	save(open, true);
-	assert.deepEqual(take(), open);
-	save(open);
+	for (const voice of ["open", "muted", "headset"]) {
+		for (const departing of [true, false]) {
+			sessionStorage.setItem("anulman.audio.reload", JSON.stringify({ ...explicit, voice, departing }));
+			assert.deepEqual(take(), explicit);
+		}
+	}
+	save(state);
 	save(undefined);
 	assert.equal(take(), undefined);
-	save({ ...state, voice: true });
-	assert.equal(take(), undefined);
+	for (const voice of [false, 1, "unknown"]) {
+		save({ ...state, voice });
+		assert.equal(take(), undefined);
+	}
 	nav.mock.mockImplementation(() => [{ type: "navigate" }]);
 	save(state);
 	assert.equal(take(), undefined);
@@ -49,7 +47,7 @@ test("consume a reload snapshot only once, never on ordinary navigation", (t) =>
 	const old = globalThis.document;
 	try {
 		globalThis.document = { wasDiscarded: true };
-		save(open, true);
+		save(state);
 		assert.deepEqual(take(), state);
 	} finally {
 		globalThis.document = old;
@@ -58,12 +56,9 @@ test("consume a reload snapshot only once, never on ordinary navigation", (t) =>
 
 test("only the current stopped adapter and matching saved queue are offered; agent tracks still need a grant", () => {
 	const { hub, adapter, phase, calls, grant } = setup();
-	adapter.muted = () => true;
 	adapter.canStart = () => adapter.phase() === "stopped";
 	phase("active");
-	assert.equal(hub.checkpoint(scope).voice, "muted");
-	adapter.muted = () => "headset";
-	assert.equal(hub.checkpoint(scope).voice, "headset");
+	assert.equal(hub.checkpoint(scope).voice, true);
 	assert.equal(hub.checkpoint({ ...scope, conversation: "other" }), undefined);
 	const queue = {
 		playing: () => ({ id: "opaque", agent: true }),
@@ -108,8 +103,8 @@ test("same owner wins regardless of composer order; no transfer to another perso
 		[other, here],
 	]) {
 		assert.deepEqual(
-			choose(order, (owner) => (owner === here ? { voice: "muted", music } : { music })),
-			{ ...here, voice: "muted", music },
+			choose(order, (owner) => (owner === here ? { voice: true, music } : { music })),
+			{ ...here, voice: true, music },
 		);
 		assert.equal(
 			choose(order, () => ({ music })),
@@ -124,7 +119,6 @@ test("same owner wins regardless of composer order; no transfer to another perso
 
 test("active Voice in a background conversation outranks the foreground composer", () => {
 	const { hub, adapter, phase } = setup();
-	adapter.muted = () => true;
 	phase("active");
 	const other = { ...scope, session: "B" };
 	const signal = new AbortController().signal;
@@ -137,12 +131,11 @@ test("active Voice in a background conversation outranks the foreground composer
 });
 
 test("only changes in owner, Voice, cue or permission need another checkpoint", () => {
-	const state = { ...scope, person: "alice", voice: "open", music: { id: "a", agent: false } };
+	const state = { ...scope, person: "alice", voice: true, music: { id: "a", agent: false } };
 	assert(sameIntent(state, { ...state, music: { ...state.music } }));
 	for (const edit of [
 		{ person: "bob" },
 		{ session: "second" },
-		{ voice: "muted" },
 		{ voice: undefined },
 		{ music: { id: "b", agent: false } },
 		{ music: { id: "a", agent: true } },
@@ -155,8 +148,7 @@ test("only changes in owner, Voice, cue or permission need another checkpoint", 
 
 test("fresh device authorization republishes only a surviving active Voice", () => {
 	for (const outcome of ["active", "stopped", "revoked"]) {
-		const { hub, adapter, phase, grant, calls } = setup();
-		adapter.muted = () => true;
+		const { hub, phase, grant, calls } = setup();
 		phase("active");
 		let saved = hub.checkpoint(scope);
 		hub.addEventListener("change", () => {
@@ -167,7 +159,7 @@ test("fresh device authorization republishes only a surviving active Voice", () 
 		if (outcome === "revoked") grant.abort();
 		if (outcome === "stopped") phase("stopped");
 		hub.enable();
-		assert.equal(saved?.voice, outcome === "active" ? "muted" : undefined);
+		assert.equal(saved?.voice, outcome === "active" ? true : undefined);
 		assert.deepEqual(calls, []);
 	}
 });

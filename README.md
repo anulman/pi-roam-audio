@@ -4,13 +4,13 @@ A page-local playback driver for Pi Roam 1.12. Audio runs the player, native med
 
 ## Restoring after a reload
 
-Audio keeps a one-use hint in tab session storage: the person and chat IDs, active Voice and mute state, and, when available, an opaque saved queue marker and whether Music needs agent permission. It updates on changes, not audio samples. A reload offers **Restore** or **Dismiss** in the original chat. Restore is a new request, including microphone access for Voice. Nothing starts automatically. Current permissions and the same saved selection are still required.
+Audio keeps a one-use hint in tab session storage: the person and chat IDs, whether Voice was active, and, when available, an opaque saved queue marker and whether Music needs agent permission. It updates on changes, not audio samples. A reload offers **Restore** or **Dismiss** in the original chat. **Restore** starts available Voice unmuted, even if you were muted before the reload. The card says when Voice will start. Nothing starts automatically. Current permissions and the same saved selection are still required.
 
 If you chose a microphone or speaker in Audio, the hint includes its browser ID, not its name. **Restore** requests the same device. If the browser cannot confirm it, reconnect it or choose another device before restarting. Audio does not retry with another microphone. On system routes such as AirPods on iPhone, check the destination in Control Center. Audio cannot identify or reconnect a Bluetooth accessory through the system default.
 
 When restoring a selected speaker, Audio waits up to ten seconds for the browser to confirm every output. Other playback and navigation commands are rejected, not queued. You can still pause or stop. If confirmation fails, choose a speaker in **Audio output**, then tap **Play**. If the browser still has a request pending or does not support speaker selection, check the system output and reload before starting again.
 
-If the browser discards the page without a clean exit, Voice is offered muted even if it was open. Recovery requires surviving tab storage and a browser-reported reload or discard. Closing the tab, ordinary navigation, or losing storage may leave nothing to restore. If the page is lost during a connection outage, restart manually: an unavailable route cannot confirm that the session is still active.
+Recovery requires surviving tab storage and a browser-reported reload or discard. Closing the tab, ordinary navigation, or losing storage may leave nothing to restore. If the page is lost during a connection outage, restart manually: an unavailable route cannot confirm that the session is still active.
 
 ## Install
 
