@@ -89,6 +89,7 @@ export function createDriver(
 		position,
 		acceptsFlac,
 		preparedRoute: () => player.preparedRoute(),
+		voiceOutput: () => (continuity && continuity.state !== "live" ? "held" : player.voiceOutput()),
 		listen: listeners(player, () => !signal.aborted && current()),
 		...(devices
 			? {
@@ -108,6 +109,7 @@ export function createDriver(
 	}) as Driver;
 	return {
 		client,
+		voice: (owner: AbortSignal) => player.voice(owner),
 		begin: () => player.begin(),
 		prepareBackground: () => player.prepareBackground(),
 		quarantine: (held: boolean) => player.quarantine(held),
@@ -437,6 +439,24 @@ class Transport {
 		}
 		diag("audio.clock.same-empty");
 	}
+	#duplex?: AbortSignal;
+	#voiceChanged = () =>
+		queueMicrotask(() => {
+			if (this.#live()) this.#announce("change");
+		});
+	voice(owner: AbortSignal) {
+		this.#duplex = owner;
+		owner.addEventListener("abort", this.#voiceChanged, { once: true, signal: this.#top?.signal });
+		this.#voiceChanged();
+	}
+	voiceOutput() {
+		if (!this.#live() || this.#held) return "held";
+		const idle = this.#solo?.idle;
+		if (idle && !idle.aborted) return "solo";
+		if (this.#voice)
+			return this.#output?.shared?.context.state === "running" && !sessionInterrupted() ? "shared" : "pending";
+		return this.#duplex && !this.#duplex.aborted ? "pending" : "idle";
+	}
 	prepareBackground() {
 		if (
 			!this.#live() ||
@@ -450,6 +470,8 @@ class Transport {
 			return;
 		this.#solo?.cancel();
 		this.#solo = prepareBackground(this.#top.signal);
+		this.#solo?.idle?.addEventListener("abort", this.#voiceChanged, { once: true, signal: this.#top.signal });
+		this.#voiceChanged();
 		return this.#solo;
 	}
 	begin(): OutputLease | undefined {

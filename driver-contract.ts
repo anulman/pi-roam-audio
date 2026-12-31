@@ -83,6 +83,7 @@ export interface Driver extends EventTarget {
 	readonly signal: AbortSignal;
 	supports?(mime: string, source: "blob" | "range"): boolean;
 	snapshot(): Snapshot;
+	voiceOutput?(): "idle" | "solo" | "pending" | "shared" | "held";
 	preparedRoute?(): "range" | "blob" | undefined;
 	acceptsFlac?(header: Uint8Array): boolean;
 	listen?(initial: TransportView, prior?: Listener): Listener | undefined;

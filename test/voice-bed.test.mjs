@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { resolveObjectURL } from "node:buffer";
 import test from "node:test";
 import { createDriver } from "../driver.ts";
+import { route } from "../route.ts";
 import { setup } from "./driver-fixture.mjs";
 
 function solo(t) {
@@ -86,3 +87,132 @@ for (const cause of [
 		assert(!f.el.src);
 	});
 }
+
+for (const first of ["duplex", "binding"])
+	test(`pending Voice blocks shared preparation until cancellation (${first} first)`, async (t) => {
+		const f = solo(t);
+		document.body = {};
+		const a = {},
+			b = {},
+			pair = route(a, b, () => true),
+			voice = new AbortController();
+		t.after(() => pair.close());
+		const open = () => pair.provider.provider(a).openDuplex(voice.signal);
+		if (first === "duplex") open();
+		const client = pair.client.driver(b, f.grant.signal);
+		if (first === "binding") {
+			assert.equal(client.voiceOutput(), "idle");
+			open();
+		}
+		assert.equal(client.voiceOutput(), "pending");
+		await Promise.resolve();
+		const states = [];
+		client.addEventListener("change", () => states.push(client.voiceOutput()));
+		voice.abort();
+		await Promise.resolve();
+		assert.equal(states.at(-1), "idle");
+		assert.equal(client.voiceOutput(), "idle");
+		assert(!f.log.includes("play"));
+	});
+
+test("checking a solo Voice lease never interrupts the silent bed or held recovery", async (t) => {
+	const f = solo(t);
+	const { client } = f;
+	assert.equal(client.voiceOutput(), "idle");
+	const lease = f.prepareBackground();
+	lease.attach(f.ctx);
+	assert.equal(client.voiceOutput(), "solo");
+	await Promise.resolve();
+	f.visibility("hidden");
+	lease.background(new AbortController().signal, () => true);
+	const src = f.el.src;
+	assert(src && f.el.loop);
+	assert.equal(client.voiceOutput(), "solo");
+	assert.equal(f.el.src, src);
+	assert(!lease.idle.aborted);
+	assert(f.quarantine(true));
+	assert.equal(client.voiceOutput(), "held");
+	assert(f.quarantine(false));
+	assert.equal(client.voiceOutput(), "solo");
+	assert(!lease.idle.aborted);
+	const events = [];
+	client.addEventListener("change", () => events.push(client.voiceOutput()));
+	lease.cancel();
+	await Promise.resolve();
+	assert.equal(events.at(-1), "idle");
+	assert(!f.el.src);
+});
+
+for (const first of ["range", "voice"])
+	test(`explicit shared preparation keeps the inline range graph until Voice ends (${first} first)`, async (t) => {
+		const f = solo(t);
+		const { client } = f;
+		f.frame.queue = Object.assign(new EventTarget(), {
+			inline: true,
+			voice() {},
+			level() {},
+			playing() {},
+			select() {},
+		});
+		const start = () =>
+			client.dispatch({
+				type: "play",
+				selection: {
+					current: {
+						id: "a",
+						title: "a",
+						size: 4096,
+						mime: "audio/flac",
+						rangeOnly: true,
+						read: async () => new Uint8Array(42),
+					},
+				},
+			});
+		const settings = { ...f.settings, ranges: first === "voice" };
+		assert(client.dispatch(settings));
+		if (first === "range") {
+			assert(start());
+			await Promise.resolve();
+		}
+		const lease = f.begin();
+		assert.equal(client.voiceOutput(), "pending");
+		lease.attach(f.ctx);
+		await Promise.resolve();
+		assert.equal(client.voiceOutput(), "shared");
+		assert.equal(client.preparedRoute(), "range");
+		if (first === "voice") {
+			assert(start());
+			await Promise.resolve();
+		}
+		assert.equal(client.snapshot().phase, "playing");
+		assert.equal(f.log.filter((x) => x === "play").length, 1);
+		assert(client.dispatch({ ...settings, quiet: true }));
+		assert.equal(client.snapshot().gain, 0.2);
+		const attached = lease.attached();
+		assert(attached && !attached.aborted);
+		client.dispatch({ type: "stop" });
+		assert.equal(client.voiceOutput(), "shared");
+		assert(!attached.aborted);
+		lease.cancel();
+		assert.equal(client.voiceOutput(), "idle");
+		assert(attached.aborted);
+		client.dispatch({ ...f.policy, idleVoice: true });
+		assert(f.prepareBackground());
+		assert.equal(client.voiceOutput(), "solo");
+	});
+
+test("an unsuccessful primer does not make an active duplex available for takeover", async (t) => {
+	const f = solo(t);
+	const owner = new AbortController();
+	f.voice(owner.signal);
+	f.el.block = Promise.reject(Error("denied"));
+	const lease = f.prepareBackground();
+	await new Promise((r) => setImmediate(r));
+	assert(lease.idle.aborted);
+	assert.equal(f.client.voiceOutput(), "pending");
+	owner.abort();
+	await Promise.resolve();
+	assert.equal(f.client.voiceOutput(), "idle");
+	f.grant.abort();
+	assert.equal(f.client.voiceOutput(), "held");
+});

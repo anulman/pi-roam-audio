@@ -107,6 +107,7 @@ export function route(
 			const scope = new AbortController();
 			const signal = AbortSignal.any([life.signal, owner, scope.signal]);
 			active = signal;
+			driver?.voice(signal);
 			try {
 				duplex = createDuplex(signal, voiceSystem(signal, live, mix, begin, devices));
 				signal.addEventListener(
@@ -132,6 +133,7 @@ export function route(
 			const signal = bind(key, permission);
 			if (!signal) return;
 			driver = createDriver(signal, valid, mix, devices, undefined, continuity);
+			if (active && !active.aborted) driver.voice(active);
 			return driver.client;
 		},
 		client: (key, receiver, permission) => bind(key, permission, receiver),
