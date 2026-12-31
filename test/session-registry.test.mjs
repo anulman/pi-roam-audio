@@ -28,7 +28,8 @@ function adapter(name, hash = commit) {
 }
 const turn = () => new Promise((r) => setImmediate(r));
 test("late providers, exact pins and stale session ports on a Chord host", async (t) => {
-	const host = createHost({ readyTimeout: 1500 });
+	const errors = [];
+	const host = createHost({ readyTimeout: 1500, onError: (error) => errors.push(error) });
 	t.after(() => host.close(ctx));
 	const songs = adapter("git-songs"),
 		second = adapter("git-secondary"),
@@ -82,6 +83,13 @@ test("late providers, exact pins and stale session ports on a Chord host", async
 	assert(!join(room));
 	assert.equal(read().sessions(second.key), other);
 	assert(join(b));
+	assert.deepEqual((await host.reload([runtime, module], ctx)).failed, []);
+	await turn();
+	assert(!join(b));
+	assert.deepEqual((await host.reload([runtime], ctx)).failed, []);
+	await turn();
+	assert(!host.usableRegistry(queues));
+	assert.deepEqual(errors, []);
 });
 
 test("a duplicate registry declaration fails activation instead of creating another Audio transport", async (t) => {
