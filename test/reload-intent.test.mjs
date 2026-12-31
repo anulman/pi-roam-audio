@@ -18,6 +18,15 @@ test("consume a reload snapshot only once, never on ordinary navigation", (t) =>
 	save(state);
 	assert.deepEqual(take(), state);
 	assert.equal(take(), undefined);
+	const explicit = { ...state, input: "selected-mic", output: "selected-speaker" };
+	save(explicit);
+	assert.deepEqual(take(), explicit);
+	assert(!sameIntent(explicit, { ...explicit, input: undefined }));
+	assert(!sameIntent(explicit, { ...explicit, output: undefined }));
+	for (const invalid of [{ input: 1 }, { output: "" }, { voice: undefined }]) {
+		save({ ...explicit, ...invalid });
+		assert.equal(take(), undefined);
+	}
 	const headset = { ...state, voice: "headset" };
 	save(headset, true);
 	assert.deepEqual(take(), headset);

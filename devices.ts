@@ -13,6 +13,7 @@ import type {
 } from "./device-contract.ts";
 import type { Bookmark } from "./restore.ts";
 
+type RestoreOutput = (renderer: AudioContext | HTMLAudioElement, signal: AbortSignal) => Promise<() => void>;
 type Target = {
 	element?: HTMLAudioElement & { webkitShowPlaybackTargetPicker?(): void };
 	shared: boolean;
@@ -71,9 +72,8 @@ function sessionRoute(target: Target) {
 }
 function sink(target: Target) {
 	const context = target.context as (AudioContext & { setSinkId?(id: string): Promise<void> }) | undefined;
-	if (target.shared && context && typeof context.setSinkId === "function") return context.setSinkId.bind(context);
-	if (sessionRoute(target) && typeof target.element?.setSinkId === "function")
-		return target.element.setSinkId.bind(target.element);
+	if (target.shared && context && typeof context.setSinkId === "function") return context;
+	if (sessionRoute(target) && typeof target.element?.setSinkId === "function") return target.element;
 }
 function trusted(event: Event) {
 	return (
@@ -109,38 +109,111 @@ export class DeviceHub extends EventTarget implements DevicePort {
 	}
 	checkpoint(scope: DeviceScope) {
 		if (!this.#enabled) return;
-		const adapter = this.#voice(scope)?.adapter;
+		const record = this.#voice(scope);
+		const adapter = record?.adapter;
 		const muted = adapter?.phase() === "active" ? adapter.muted?.() : undefined;
 		const voice: Bookmark["voice"] = typeof muted === "boolean" ? (muted ? "muted" : "open") : muted;
 		const current = this.#queue?.playing();
 		const music = current?.agent && (!this.#playerScope || !same(scope, this.#playerScope)) ? undefined : current;
-		if (voice || music) return { voice, music };
+		if (!voice && !music) return;
+		const input = voice && record?.selected ? record.selected : undefined;
+		const renderer = this.#target && sink(this.#target);
+		const output = renderer && this.#requested.get(renderer);
+		return {
+			voice,
+			music,
+			input: input === "default" ? undefined : input,
+			output: output === "default" ? undefined : output,
+		};
 	}
-	resume(scope: DeviceScope, voice?: Bookmark["voice"], music?: { id: string; agent: boolean }) {
+	resume(
+		scope: DeviceScope,
+		voice?: Bookmark["voice"],
+		music?: Bookmark["music"],
+		devices?: Pick<Bookmark, "input" | "output">,
+	) {
 		if (!this.#enabled) return {};
 		const record = this.#voice(scope);
 		const queue = this.#queue;
+		const output = devices?.output ? this.#restoreSink(devices.output) : undefined;
+		const life = this.#watch;
+		const restore = (run: (e: Event) => boolean) => (e: Event) => {
+			if (!life || life.signal.aborted || !trusted(e)) return false;
+			this.#restoringOutput = output;
+			try {
+				return run(e);
+			} finally {
+				this.#restoringOutput = undefined;
+			}
+		};
 		const start =
 			voice && record?.adapter.muted && record.adapter.canStart()
-				? (e: Event) =>
-						this.#enabled &&
-						trusted(e) &&
-						this.#voice(scope) === record &&
-						record.adapter.canStart() &&
-						record.adapter.start(e, voice === "headset" ? voice : voice === "muted")
+				? restore((e) => {
+						if (this.#voice(scope) !== record || !record.adapter.canStart()) return false;
+						if (devices?.input && record.selected === undefined && !this.#selectInput(record, devices.input, e))
+							return false;
+						return (
+							!life?.signal.aborted &&
+							this.#voice(scope) === record &&
+							record.adapter.start(e, voice === "headset" ? voice : voice === "muted")
+						);
+					})
 				: undefined;
 		const play =
 			music && queue?.ready(music.id)
 				? music.agent
-					? this.#offer?.(scope)
-					: (e: Event) => this.#enabled && trusted(e) && this.#queue === queue && queue.play(music.id)
+					? this.#offer?.({ session: scope.session, conversation: scope.conversation })
+					: () => this.#queue === queue && queue.play(music.id)
 				: undefined;
-		return { start, play };
+		return { start, play: play && restore(play) };
+	}
+	#selectInput(voice: Voice, id: string, event: Event) {
+		if (!voice.adapter.canSelect() || !voice.adapter.select(id, event)) return false;
+		voice.selected = id;
+		voice.reset = id
+			? { kind: "input", id: "", label: "Use system default microphone", handle: crypto.randomUUID() }
+			: undefined;
+		voice.version++;
+		this.#emit();
+		return true;
+	}
+	#restoringOutput?: RestoreOutput;
+	get restoringOutput() {
+		return this.#restoringOutput;
+	}
+	#restoreSink(id: string): RestoreOutput {
+		const bindings: Promise<void>[] = [];
+		const life = this.#watch;
+		return async (renderer, signal) => {
+			const target = renderer as { setSinkId?(id: string): Promise<void>; sinkId?: unknown };
+			const unavailable = new Error(
+				"Previous speaker unavailable. Choose an output in system settings and start again.",
+			);
+			const check = () => {
+				if (target.sinkId !== id || signal.aborted || life?.signal.aborted || !visible()) throw unavailable;
+			};
+			const bind = async () => {
+				if (!target.setSinkId) throw unavailable;
+				await target.setSinkId(id);
+				check();
+			};
+			bindings.push(bind());
+			// Music and Voice register their renderers during the same Restore click. Neither can play until both bind.
+			await Promise.resolve();
+			try {
+				await Promise.all(bindings);
+			} catch {
+				throw unavailable;
+			}
+			check();
+			this.#requested.set(renderer, id);
+			return check;
+		};
 	}
 	#target?: Target;
 	#duplex?: Target;
 	#player?: Target;
-	#requested?: { element?: HTMLAudioElement; id: string };
+	#requested = new WeakMap<object, string>();
 	#destinationIds = new Set<string>();
 	#watch?: AbortController;
 	#enabled = false;
@@ -160,7 +233,6 @@ export class DeviceHub extends EventTarget implements DevicePort {
 		const invalidate = () => {
 			this.#entries = [];
 			this.#status = this.#status === "idle" ? "idle" : "stale";
-			this.#requested = undefined;
 			this.#destinationIds.clear();
 			this.#generation++;
 			update();
@@ -178,7 +250,7 @@ export class DeviceHub extends EventTarget implements DevicePort {
 		this.#watch?.abort();
 		this.#watch = undefined;
 		this.#generation++;
-		this.#requested = undefined;
+		this.#requested = new WeakMap();
 		this.#entries = [];
 		this.#destinationIds.clear();
 		this.#status = "idle";
@@ -203,10 +275,10 @@ export class DeviceHub extends EventTarget implements DevicePort {
 			adapter = record?.adapter;
 		const target = this.#target;
 		const active = !!view(target);
+		const renderer = target && sink(target);
 		const canSelectOutput = !!(
 			active &&
-			target &&
-			sink(target) &&
+			renderer &&
 			this.#entries.some((item) => item.kind === "output" && this.#destinationIds.has(item.id))
 		);
 		const voice = adapter?.phase() ?? "unavailable";
@@ -219,10 +291,7 @@ export class DeviceHub extends EventTarget implements DevicePort {
 				handle,
 				selectable: kind === "input" ? canSelectInput : canSelectOutput && this.#destinationIds.has(id),
 				active: kind === "input" && record?.captured === id,
-				requested:
-					kind === "input"
-						? record?.selected === id
-						: !!(this.#requested?.id === id && this.#requested.element === target?.element),
+				requested: kind === "input" ? record?.selected === id : !!renderer && this.#requested.get(renderer) === id,
 			}),
 		);
 		return {
@@ -341,16 +410,8 @@ export class DeviceHub extends EventTarget implements DevicePort {
 				if ((action === "input" || action === "start-voice") && voice) {
 					if (this.#voice(scope) !== voice || voice.version !== version || voice.adapter.phase() !== "stopped")
 						return "stale";
-					if (action === "input" && row) {
-						if (!voice.adapter.canSelect() || !voice.adapter.select(row.id, event)) return "unavailable";
-						voice.selected = row.id || undefined;
-						voice.reset = row.id
-							? { kind: "input", id: "", label: "Use system default microphone", handle: crypto.randomUUID() }
-							: undefined;
-						voice.version++;
-						this.#emit();
-						return "requested";
-					}
+					if (action === "input" && row)
+						return this.#selectInput(voice, row.id, event) ? "requested" : "unavailable";
 					return voice.adapter.canStart() && voice.adapter.start(event) ? "requested" : "unavailable";
 				}
 				if (!target || target !== this.#target || !view(target)) return "stale";
@@ -363,16 +424,16 @@ export class DeviceHub extends EventTarget implements DevicePort {
 					if (this.#busy) return "busy";
 					this.#busy = true;
 					try {
-						const select = sink(target);
-						if (!select) return "unsupported";
-						await select(row.id);
+						const renderer = sink(target);
+						if (!renderer?.setSinkId) return "unsupported";
+						await renderer.setSinkId(row.id);
 						if (
 							this.#target !== target ||
 							!view(target) ||
 							!this.#entries.some((item) => item.handle === row.handle)
 						)
 							return "stale";
-						this.#requested = { element, id: row.id };
+						this.#requested.set(renderer, row.id);
 						this.#emit();
 						return "requested";
 					} finally {
@@ -409,8 +470,6 @@ export class DeviceHub extends EventTarget implements DevicePort {
 	#select() {
 		const target = this.#player ?? this.#duplex;
 		if (this.#target?.key === target?.key && this.#target?.context === target?.context) return;
-		if (this.#target?.element !== target?.element || this.#target?.context !== target?.context)
-			this.#requested = undefined;
 		this.#target = target;
 		this.#destinationIds.clear();
 		this.#emit();

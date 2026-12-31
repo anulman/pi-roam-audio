@@ -1,7 +1,7 @@
 import { createDriver } from "../driver.ts";
 import { AudioMix } from "../system.ts";
 
-export function setup() {
+export function setup(devices) {
 	const handlers = new Map();
 	const media = {
 		playbackState: "none",
@@ -113,13 +113,7 @@ export function setup() {
 		}
 	};
 	const shared = mix.acquire();
-	const { client, begin, quarantine, prepareBackground } = createDriver(
-		grant.signal,
-		() => true,
-		mix,
-		undefined,
-		frame,
-	);
+	const { client, begin, quarantine, prepareBackground } = createDriver(grant.signal, () => true, mix, devices, frame);
 	const settings = { type: "configure", shared: true, duck: true, quiet: false, lock: true };
 	client.dispatch(settings);
 	const action = (action, options = {}) => handlers.get(action)?.({ action, ...options });

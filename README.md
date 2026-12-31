@@ -6,6 +6,8 @@ A page-local playback driver for Pi Roam 1.12. Audio runs the player, native med
 
 Audio keeps a one-use hint in tab session storage: the person and chat IDs, active Voice and mute state, and, when available, an opaque saved queue marker and whether Music needs agent permission. It updates on changes, not audio samples. A reload offers **Restore** or **Dismiss** in the original chat. Restore is a new request, including microphone access for Voice. Nothing starts automatically. Current permissions and the same saved selection are still required.
 
+If you chose a microphone or speaker in Audio, the hint includes its browser ID, not its name. **Restore** requests the same device. If the browser cannot confirm it, reconnect it or choose another device before restarting. Audio does not retry with another microphone. On system routes such as AirPods on iPhone, check the destination in Control Center. Audio cannot identify or reconnect a Bluetooth accessory through the system default.
+
 If the browser discards the page without a clean exit, Voice is offered muted even if it was open. Recovery requires surviving tab storage and a browser-reported reload or discard. Closing the tab, ordinary navigation, or losing storage may leave nothing to restore. If the page is lost during a connection outage, restart manually: an unavailable route cannot confirm that the session is still active.
 
 ## Install

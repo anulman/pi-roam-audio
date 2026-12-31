@@ -1,6 +1,8 @@
 import type { DeviceScope } from "./device-contract.ts";
 export type Bookmark = DeviceScope & {
 	person: string;
+	input?: string;
+	output?: string;
 	voice?: "muted" | "headset" | "open";
 	music?: { id: string; agent: boolean };
 };
@@ -23,15 +25,19 @@ export function take(): Bookmark | undefined {
 		const discarded =
 			typeof document !== "undefined" && (document as Document & { wasDiscarded?: boolean }).wasDiscarded;
 		if (!item || (!discarded && nav?.type !== "reload")) return;
-		const { person, session, conversation, voice, music, departing } = JSON.parse(item);
+		const { person, session, conversation, voice, music, input, output, departing } = JSON.parse(item);
 		if (typeof person !== "string" || typeof session !== "string" || typeof conversation !== "string") return;
 		if (voice !== undefined && voice !== "muted" && voice !== "headset" && voice !== "open") return;
 		if (music !== undefined && (typeof music?.id !== "string" || typeof music.agent !== "boolean")) return;
+		if (input !== undefined && (!voice || typeof input !== "string" || !input)) return;
+		if (output !== undefined && (typeof output !== "string" || !output)) return;
 		if (voice || music)
 			return {
 				person,
 				session,
 				conversation,
+				...(input && { input }),
+				...(output && { output }),
 				voice: voice && (discarded || departing !== true) ? "muted" : voice,
 				music,
 			};
@@ -44,9 +50,16 @@ export function matches(a: Owner, b: Owner) {
 }
 export function sameIntent(a: Bookmark | undefined, b: Bookmark | undefined) {
 	if (!a || !b) return a === b;
-	return matches(a, b) && a.voice === b.voice && a.music?.id === b.music?.id && a.music?.agent === b.music?.agent;
+	return (
+		matches(a, b) &&
+		a.input === b.input &&
+		a.output === b.output &&
+		a.voice === b.voice &&
+		a.music?.id === b.music?.id &&
+		a.music?.agent === b.music?.agent
+	);
 }
-export function choose(owners: Iterable<Owner>, read: (owner: Owner) => Pick<Bookmark, "voice" | "music"> | undefined) {
+export function choose(owners: Iterable<Owner>, read: (owner: Owner) => Omit<Bookmark, keyof Owner> | undefined) {
 	const scopes: Owner[] = [];
 	for (const owner of owners) if (!scopes.some((other) => matches(owner, other))) scopes.push(owner);
 	const offers = scopes.map((owner) => ({ ...owner, ...read(owner) }));

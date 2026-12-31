@@ -876,7 +876,15 @@ class Transport {
 					? item.resolve(lifetime, this.preparedRoute(), acceptsFlac).then(load)
 					: load();
 			if (!attached && !open) throw Error();
-			const promise = open instanceof Promise ? open.then(start) : start(open);
+			const speaker = this.#devices?.restoringOutput?.(shared?.gain ? shared.context : element, signal);
+			const promise = speaker
+				? Promise.all([open, speaker]).then(([url, check]) => {
+						check();
+						return start(url);
+					})
+				: open instanceof Promise
+					? open.then(start)
+					: start(open);
 			if (open) diag("audio.stream.open");
 			this.#phase(track, "loading", open && !track.items.current.blob ? "opening" : undefined, transfer);
 			void promise.then(

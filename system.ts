@@ -84,10 +84,26 @@ export function voiceSystem(
 		},
 		async capture(constraints) {
 			check();
+			const output = devices?.restoringOutput;
+			let checkSpeaker: (() => void) | undefined;
+			if (output) {
+				owned = mix.acquire();
+				references++;
+				try {
+					checkSpeaker = await output(owned, signal);
+					check();
+				} catch (error) {
+					if (owned) close(owned);
+					throw error;
+				}
+			}
 			const stream = await navigator.mediaDevices.getUserMedia({ audio: constraints, video: false });
-			if (signal.aborted || !current()) {
+			try {
+				check();
+				checkSpeaker?.();
+			} catch (error) {
 				for (const track of stream.getTracks()) track.stop();
-				throw inactive();
+				throw error;
 			}
 			for (const track of tracks) if (track.readyState === "ended") tracks.delete(track);
 			for (const track of stream.getTracks()) tracks.add(track);
