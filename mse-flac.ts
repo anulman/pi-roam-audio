@@ -1,6 +1,6 @@
 import { refill } from "./diagnostics.ts";
 import type { MediaFile } from "./driver-contract.ts";
-import { FlacError, type Format, frame, Incomplete, valid } from "./mse-frame.ts";
+import { FlacError, type Format, frame, framePrefix, Incomplete, valid } from "./mse-frame.ts";
 import { MseGain } from "./mse-gain.ts";
 import { fragment, init, type Packet } from "./mse-mp4.ts";
 import { type Chunk, page, raw } from "./mse-read.ts";
@@ -146,7 +146,7 @@ async function seek(pages: Pages, format: Format, target: number, low: Point, si
 		let found = false,
 			attempts = 0;
 		for (let j = 0; j < bytes.length - 6; j++) {
-			if (bytes[j] !== 255 || (bytes[j + 1] & 254) !== 248) continue;
+			if (!framePrefix(bytes, j, format)) continue;
 			if (++attempts > 256) return low;
 			try {
 				const { start } = frame(bytes.subarray(j), format);

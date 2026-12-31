@@ -119,22 +119,30 @@ function subframe(bits: Bits, count: number, width: number) {
 	return pcm;
 }
 const rates = [0, 88200, 176400, 192000, 8000, 16000, 22050, 24000, 32000, 44100, 48000, 96000];
-export function frame(data: Uint8Array, format: Format, first?: number) {
-	const bits = new Bits(data);
-	valid(bits.take(15) === 0x7ffc);
-	const variable = bits.take(1),
-		block = bits.take(4),
-		rate = bits.take(4),
-		mode = bits.take(4),
-		depth = bits.take(3);
-	valid(
+export function framePrefix(data: Uint8Array, at: number, format: Format) {
+	if (data[at] !== 255 || (data[at + 1] & 254) !== 248) return;
+	const variable = data[at + 1] & 1,
+		block = data[at + 2] >>> 4,
+		rate = data[at + 2] & 15,
+		mode = data[at + 3] >>> 4,
+		depth = (data[at + 3] >>> 1) & 7;
+	if (
 		block &&
-			rate < 15 &&
-			mode <= 10 &&
-			format.channels === (mode < 8 ? mode + 1 : 2) &&
-			(!depth || [0, 8, 12, 0, 16, 20, 24, 32][depth] === format.depth) &&
-			!bits.take(1),
-	);
+		rate < 15 &&
+		mode <= 10 &&
+		format.channels === (mode < 8 ? mode + 1 : 2) &&
+		(!depth || [0, 8, 12, 0, 16, 20, 24, 32][depth] === format.depth) &&
+		!(data[at + 3] & 1)
+	)
+		return { variable, block, rate, mode };
+}
+export function frame(data: Uint8Array, format: Format, first?: number) {
+	if (data.length < 4) throw new Incomplete();
+	const prefix = framePrefix(data, 0, format);
+	valid(prefix);
+	const { variable, block, rate, mode } = prefix;
+	const bits = new Bits(data);
+	bits.at = 32;
 	const start = bits.number() * (variable ? 1 : format.block);
 	const count =
 		block === 1
