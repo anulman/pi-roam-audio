@@ -1,7 +1,7 @@
 {
-	"name": "pi-audio",
+	"name": "pi-roam-audio",
+	"repository": "github:anulman/pi-roam-audio",
 	"version": "0.10.0",
-	"private": true,
 	"license": "MIT",
 	"type": "module",
 	"exports": {
@@ -11,7 +11,8 @@
 		"./device-contract": "./device-contract.ts"
 	},
 	"files": [
-		"duplex/",
+		"duplex/*.ts",
+		"CHANGELOG.md",
 		"*.tsx",
 		"*.module.css",
 		"*.ts",
