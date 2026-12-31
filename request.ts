@@ -35,7 +35,12 @@ export function startRequests(
 	function cancel() {
 		current?.close(true);
 	}
-	function requestStart(signal: AbortSignal, primerPaused = false, owner?: Window): StartRequest | undefined {
+	function requestStart(
+		signal: AbortSignal,
+		primerPaused = false,
+		owner?: Window,
+		switching?: HTMLAudioElement,
+	): StartRequest | undefined {
 		cancel();
 		if (!(signal instanceof AbortSignal) || signal.aborted) return;
 		const controller = new AbortController();
@@ -60,7 +65,7 @@ export function startRequests(
 			const proof = mode === "playback" ? mutedPlayback?.() : undefined;
 			const top = globalThis.navigator?.mediaSession;
 			const media = owner ? owner.navigator.mediaSession : top;
-			let paused = media?.playbackState === "paused" && primerPaused === true;
+			let paused = !switching && media?.playbackState === "paused" && primerPaused === true;
 			function valid() {
 				try {
 					if (
@@ -78,7 +83,7 @@ export function startRequests(
 						return false;
 					if (route && (route.type !== mode || ("state" in route && route.state !== "active"))) return false;
 					if (mode === "playback" && (!proof || proof.aborted || mutedPlayback?.() !== proof)) return false;
-					if (media?.playbackState === "paused") return paused;
+					if (media?.playbackState === "paused") return paused && (!switching || current.phase === "issued");
 					paused = false;
 					return true;
 				} catch {
@@ -94,6 +99,19 @@ export function startRequests(
 			signal.addEventListener("abort", abort, options);
 			route?.addEventListener?.("statechange", abort, options);
 			proof?.addEventListener("abort", abort, options);
+			if (switching) {
+				// Only the synchronous handoff may span the pause we cause ourselves.
+				if (switching.paused || switching.ownerDocument.defaultView !== owner) {
+					abort();
+					return;
+				}
+				switching.pause();
+				paused = switching.paused && media?.playbackState === "paused";
+				if (!switching.paused || !valid()) {
+					abort();
+					return;
+				}
+			}
 			timer = setTimeout(() => {
 				if (current?.token !== token) return;
 				diag("audio.request-start.timeout");

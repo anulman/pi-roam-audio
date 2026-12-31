@@ -1,6 +1,6 @@
 import { VoiceBackground } from "./background.ts";
 import { gapLifetimeMs } from "./continuity.ts";
-import type { OutputLease } from "./contract.web.ts";
+import type { OutputLease, StartRequest } from "./contract.web.ts";
 import { NativeControls } from "./controls.ts";
 import type { DeviceHub } from "./devices.ts";
 import { diag, diagnosticsActive, refill, samplePending } from "./diagnostics.ts";
@@ -45,6 +45,7 @@ type Output = {
 		primerPaused: boolean;
 	};
 };
+type Switch = { pending: AbortController; token: StartRequest };
 type Track = {
 	key: object;
 	items: Selection;
@@ -415,7 +416,7 @@ class Transport {
 		track?.stream.abort();
 		const element = this.#output?.element;
 		if (element) {
-			element.pause();
+			if (!this.#switching || !element.paused) element.pause();
 			element.removeAttribute("src");
 			element.load();
 		}
@@ -784,7 +785,7 @@ class Transport {
 		const output = this.#output;
 		return this.#devices?.outputBlocked(output?.shared?.gain ? output.shared.context : output?.element);
 	}
-	#play(track: Track, first: boolean, transfer = false) {
+	#play(track: Track, first: boolean, transfer = false, handoff?: Switch) {
 		const output = this.#output;
 		if (
 			this.#held ||
@@ -799,22 +800,23 @@ class Transport {
 		if (shared && shared.context.state !== "running") return false;
 		if (this.#speakerBlocked()) return false;
 		if (this.#pending || track.phase === "playing") return true;
-		const pending = new AbortController();
+		const pending = handoff?.pending ?? new AbortController();
 		this.#pending = pending;
 		const signal = pending.signal;
 		let speaker: Promise<() => void> | undefined;
 		try {
 			const foreground = visible();
 			const guard = first && !foreground;
-			if (guard) diag("audio.request-start");
+			if (guard && !handoff) diag("audio.request-start");
 			const token =
-				guard && shared
+				handoff?.token ??
+				(guard && shared
 					? shared.requests.requestStart(
 							signal,
 							shared.primerPaused,
 							element.ownerDocument.defaultView ?? undefined,
 						)
-					: undefined;
+					: undefined);
 			if (guard && !token) {
 				diag("audio.request-start.denied");
 				this.#fail(track, "hidden-denied");
@@ -844,6 +846,7 @@ class Transport {
 				if (
 					this.#pending !== pending ||
 					!this.#live() ||
+					track.items.current.available?.() === false ||
 					track.stream.signal.aborted ||
 					this.#track !== track ||
 					interrupted(shared?.context) ||
@@ -903,6 +906,10 @@ class Transport {
 					? item.resolve(lifetime, this.preparedRoute(), acceptsFlac).then(load)
 					: load();
 			if (!attached && !open) throw Error();
+			if (handoff && (speaker || open instanceof Promise)) {
+				void Promise.resolve(open).catch(() => {});
+				throw Error();
+			}
 			const promise = speaker
 				? Promise.all([open, speaker]).then(([url, check]) => {
 						check();
@@ -1113,7 +1120,54 @@ class Transport {
 			if (this.#devices?.requiresSpeaker) this.#emit();
 		}
 	}
-	#select(items: Selection, position: number, play: boolean, intent: "play" | "move" | "request") {
+	#beginSwitch(from: string, next: Item, output: Output): Switch | undefined {
+		const old = this.#track;
+		const { element, shared } = output;
+		if (
+			!old ||
+			old.items.current.id !== from ||
+			from === next.id ||
+			old.native !== !!next.blob ||
+			!old.started ||
+			old.phase !== "playing" ||
+			old.stream.signal.aborted ||
+			old.items.current.available?.() === false ||
+			!this.#controls.owns(old.key) ||
+			this.#pending ||
+			!shared ||
+			!this.#voice ||
+			visible() ||
+			element.paused ||
+			element.ended ||
+			element.error ||
+			element.seeking ||
+			next.resolve ||
+			this.#devices?.restoringOutput
+		)
+			return;
+		const pending = new AbortController();
+		diag("audio.request-start");
+		const token = shared.requests.requestStart(
+			pending.signal,
+			false,
+			element.ownerDocument.defaultView ?? undefined,
+			element,
+		);
+		if (
+			!token ||
+			this.#track !== old ||
+			old.phase !== "playing" ||
+			!this.#controls.owns(old.key) ||
+			old.items.current.available?.() === false ||
+			next.available?.() === false
+		) {
+			pending.abort();
+			diag("audio.request-start.denied");
+			return;
+		}
+		return { pending, token };
+	}
+	#select(items: Selection, position: number, play: boolean, intent: "play" | "move" | "request", from?: string) {
 		if (
 			this.#held ||
 			!valid(items.current) ||
@@ -1126,17 +1180,29 @@ class Transport {
 		)
 			return false;
 		const first = intent !== "move";
-		this.prepare(intent === "request" && !this.#track);
+		if (from === undefined) this.prepare(intent === "request" && !this.#track);
 		if (!this.#output) return false;
 		const shared = this.#output.shared;
 		if (play && (interrupted(shared?.context) || (shared && shared.context.state !== "running"))) return false;
 		if (first && !visible() && !shared) return false;
 		const takeover =
 			!!this.#track && (!play || (first && this.#track.phase === "playing")) && this.#controls.owns(this.#track.key);
-		this.#stop(items);
+		const handoff = from === undefined ? undefined : this.#beginSwitch(from, items.current, this.#output);
+		if (from !== undefined && !handoff) return false;
+		this.#switching = handoff?.pending;
+		try {
+			this.#stop(items);
+		} finally {
+			this.#switching = undefined;
+		}
+		if (handoff?.token.signal.aborted) return false;
 		const track: Track = { key: {}, items, stream: new AbortController(), position, duration: 0, phase: "paused" };
 		this.#track = track;
-		if (play) return this.#play(track, first, takeover);
+		if (play) {
+			const accepted = this.#play(track, first, takeover, handoff);
+			if (!accepted && handoff) handoff.pending.abort();
+			return accepted;
+		}
 		this.#emit(takeover);
 		return true;
 	}
@@ -1167,16 +1233,20 @@ class Transport {
 			if (at !== undefined) this.dispatch({ type: "seek", position: at });
 		} else this.dispatch({ type: name });
 	};
+	#switching?: AbortController;
 	dispatch(command: DriverCommand): boolean {
+		this.#switching?.abort();
 		if (!this.#live()) return false;
 		if (
-			(command.type === "play" ||
+			(command.type === "switch" ||
+				command.type === "play" ||
 				command.type === "next" ||
 				command.type === "previous" ||
 				command.type === "seek") &&
 			this.#speakerBlocked()
 		)
 			return false;
+		if (command.type === "switch" && (this.#continuation || this.#frozen || this.#held)) return false;
 		if (command.type === "rate") {
 			const { rate } = command;
 			if (!supportedRate(rate)) return false;
@@ -1267,6 +1337,12 @@ class Transport {
 					return false;
 				}
 			}
+			case "switch":
+				return (
+					command.explicitRequest === true &&
+					!!command.from &&
+					this.#select(command.selection, 0, true, "request", command.from)
+				);
 			case "play": {
 				if (
 					command.selection &&
