@@ -136,3 +136,22 @@ test("only changes in owner, Voice, cue or permission need another checkpoint", 
 	assert(!sameIntent(state, undefined));
 	assert(sameIntent(undefined, undefined));
 });
+
+test("fresh device authorization republishes only a surviving active Voice", () => {
+	for (const outcome of ["active", "stopped", "revoked"]) {
+		const { hub, adapter, phase, grant, calls } = setup();
+		adapter.muted = () => true;
+		phase("active");
+		let saved = hub.checkpoint(scope);
+		hub.addEventListener("change", () => {
+			saved = hub.checkpoint(scope);
+		});
+		hub.suspend();
+		assert.equal(saved, undefined);
+		if (outcome === "revoked") grant.abort();
+		if (outcome === "stopped") phase("stopped");
+		hub.enable();
+		assert.equal(saved?.voice, outcome === "active" ? "muted" : undefined);
+		assert.deepEqual(calls, []);
+	}
+});

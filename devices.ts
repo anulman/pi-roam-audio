@@ -174,6 +174,7 @@ export class DeviceHub extends EventTarget implements DevicePort {
 		document.addEventListener("resume", update, options);
 		window.addEventListener("pageshow", update, options);
 		window.addEventListener("pagehide", () => this.reset(), options);
+		this.#emit();
 	}
 	suspend() {
 		this.#enabled = false;
