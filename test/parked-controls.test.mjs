@@ -73,7 +73,6 @@ for (const cause of [
 	"next",
 	"same-id",
 	"ended",
-	"visible",
 ])
 	test(`no Pause translation: ${cause}`, async (t) => {
 		const f = await setup(t);
@@ -149,9 +148,6 @@ for (const cause of [
 						},
 					}),
 				);
-				break;
-			case "visible":
-				f.visibility("visible");
 				break;
 		}
 		old({ action: "pause" });

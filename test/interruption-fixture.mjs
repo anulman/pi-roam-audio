@@ -2,10 +2,16 @@ import { createDuplex } from "../duplex/index.ts";
 import { voiceSystem } from "../system.ts";
 import { setup } from "./driver-fixture.mjs";
 
-export async function muted(mode = "playing", hardware = false, startMuted = true) {
+export async function muted(
+	mode = "playing",
+	hardware = false,
+	startMuted = true,
+	{ platform = { userAgent: "iPhone" }, visible = false, waiting = false, initialize = undefined } = {},
+) {
 	const f = setup();
+	Object.assign(navigator, platform);
 	const voice = new AbortController();
-	const room = { online: true, owner: true, awaiting: false };
+	const room = { online: true, owner: !waiting, awaiting: waiting };
 	const events = [];
 	const codes = [];
 	const tap = Object.assign(new EventTarget(), {
@@ -56,6 +62,7 @@ export async function muted(mode = "playing", hardware = false, startMuted = tru
 		document.createElement = () => f.el;
 		f.client.dispatch({ ...f.settings, shared: false, idleVoice: true });
 	}
+	initialize?.(f);
 	const system = voiceSystem(voice.signal, () => true, f.mix, mode === "idle" ? f.prepareBackground : f.begin);
 	const duplex = createDuplex(voice.signal, system);
 	duplex.prepare(true);
@@ -76,7 +83,8 @@ export async function muted(mode = "playing", hardware = false, startMuted = tru
 		if (hardware) f.action("togglemicrophone", { isActivating: false });
 		else duplex.dispatch({ type: "mute", muted: true });
 	}
-	f.visibility("hidden");
+	if (!visible) f.visibility("hidden");
+	if (mode === "paused") await new Promise((resolve) => setTimeout(resolve, 5));
 	const paused = () => {
 		f.el.paused = true;
 		f.el.dispatchEvent(new Event("pause"));

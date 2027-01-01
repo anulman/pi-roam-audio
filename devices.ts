@@ -66,6 +66,9 @@ function view(target?: Target) {
 function sessionRoute(target: Target) {
 	if (!target.shared) return true;
 	if (target.element?.ownerDocument !== document) return false;
+	return isIOS();
+}
+export function isIOS() {
 	return (
 		/iPhone|iPad|iPod/.test(navigator.userAgent) ||
 		(navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1)

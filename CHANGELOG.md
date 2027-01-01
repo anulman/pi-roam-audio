@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+Keep a single silent player during authorized iOS Voice, including before lock and after mute. Eligible Music playback takes priority. The owned Pause shortcut now also applies in the foreground on iOS. Remove the silent MP3 loop on other platforms.
+
 ## [0.10.1]
 
 Add bounded private Dropbox source buffering with compatible Music, and optional selected-input capture for Voice’s isolated Add a voice preview. Existing adapters need neither feature.

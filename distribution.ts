@@ -49,9 +49,12 @@ function engine(sources: readonly Source[]) {
 // Older Audio understands the primary tuple. Never combine a provider pin from one release with the other's Audio pin.
 function clientMarkers(input: Source, marker: object) {
 	if (input.id !== npmMusic && input.id !== gitMusic) return [marker];
-	const current = field(marker, "current");
-	if (!current || typeof current !== "object" || !Object.isFrozen(current)) return [marker];
-	return [marker, current];
+	const pairs = [marker];
+	for (const name of ["current", "recovery"]) {
+		const pair = field(marker, name);
+		if (pair && typeof pair === "object" && Object.isFrozen(pair)) pairs.push(pair);
+	}
+	return pairs;
 }
 export function compatible(sources: readonly Source[], provider: string, client: string, from: object, to: object) {
 	if (sources.length !== 3 || from === to) return false;

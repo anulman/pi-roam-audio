@@ -5,6 +5,7 @@ export interface Continuity {
 	subscribe(listener: () => void): () => void;
 }
 export interface Monitor {
+	pageIndependent?(): boolean;
 	check(): boolean;
 	hold(): boolean;
 	verify(signal?: AbortSignal): Promise<boolean>;
@@ -46,12 +47,12 @@ export class Quarantine {
 		this.#notify();
 		this.#listeners.clear();
 	}
-	hold(proof: Monitor) {
+	hold(proof: Monitor, mode: "page" | "session" = "session") {
 		if (this.#state !== "live") return false;
 		this.#state = "held";
 		this.#proof = proof;
-		this.#until = Date.now() + gapLifetimeMs;
-		this.#timer = setTimeout(this.#end, gapLifetimeMs);
+		this.#until = mode === "page" ? Infinity : Date.now() + gapLifetimeMs;
+		if (mode === "session") this.#timer = setTimeout(this.#end, gapLifetimeMs);
 		try {
 			if (!proof.check() || !proof.hold() || !proof.check()) return false;
 			this.#notify();

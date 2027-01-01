@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { muted } from "./interruption-fixture.mjs";
 
-for (const cause of ["visible", "detach", "room", "deny", "ended", "native", "session", "hold", "pagehide"]) {
+for (const cause of ["detach", "room", "deny", "ended", "native", "session", "hold", "pagehide"]) {
 	test(`a background Voice interval ends once on ${cause}`, async (t) => {
 		const f = await muted("voice", false, false);
 		t.after(f.close);
@@ -12,9 +12,6 @@ for (const cause of ["visible", "detach", "room", "deny", "ended", "native", "se
 		assert.deepEqual(Array.from(f.handlers.keys()), ["togglemicrophone"]);
 		const count = f.log.length;
 		switch (cause) {
-			case "visible":
-				f.visibility("visible");
-				break;
 			case "detach":
 				f.voice.abort();
 				break;
@@ -45,7 +42,7 @@ for (const cause of ["visible", "detach", "room", "deny", "ended", "native", "se
 		await Promise.resolve();
 		assert(!f.el.loop && f.el.paused && !f.el.src);
 		f.release();
-		if (cause !== "visible") f.visibility("hidden");
+		f.visibility("hidden");
 		assert(!f.el.loop && f.el.paused && !f.el.src);
 		assert(!f.log.slice(count).includes("gesture"));
 	});
@@ -63,15 +60,16 @@ test("hidden Play takes the primed element from Voice and returns it when music 
 	f.action("pause");
 	f.visibility("visible");
 	f.visibility("hidden");
+	await new Promise((resolve) => setTimeout(resolve, 5));
 	assert.equal(f.client.snapshot().phase, "paused");
 	assert(f.el.loop && !f.el.paused);
 });
 
 test("a stale rejection cannot clear a replacement source", async (t) => {
-	const f = await muted("voice", false, false);
+	const f = await muted("voice", false, false, { waiting: true, visible: true });
 	t.after(f.close);
 	f.el.ownerDocument.defaultView = Object.assign(window, f.el.ownerDocument.defaultView);
-	f.visibility("visible");
+	Object.assign(f.room, { owner: true, awaiting: false });
 	const trial = Promise.withResolvers();
 	f.el.block = trial.promise;
 	f.visibility("hidden");
@@ -87,9 +85,9 @@ test("a stale rejection cannot clear a replacement source", async (t) => {
 });
 for (const event of ["pause", "stop", "denial", "inactive", "native", "return"]) {
 	test(`only native loss or denial suppresses the next idle Voice interval: ${event}`, async (t) => {
-		const f = await muted("voice", false, false);
+		const f = await muted("voice", false, false, { waiting: true, visible: true });
 		t.after(f.close);
-		f.visibility("visible");
+		Object.assign(f.room, { owner: true, awaiting: false });
 		const play = f.el.play.bind(f.el);
 		f.el.play = () => {
 			const result = play();
@@ -102,7 +100,7 @@ for (const event of ["pause", "stop", "denial", "inactive", "native", "return"])
 		if (event === "inactive") f.transition("inactive", f.session);
 		if (event === "native") f.paused();
 		f.visibility("visible");
-		assert(!f.el.src && !f.el.loop);
+		assert.equal(!!f.el.loop, ["return", "pause", "stop"].includes(event));
 		f.el.play = play;
 		f.release();
 		f.visibility("hidden");
