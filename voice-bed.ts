@@ -1,5 +1,6 @@
 import { VoiceBackground } from "./background.ts";
 import type { OutputLease } from "./contract.web.ts";
+import { isIOS } from "./devices.ts";
 import { sessionInterrupted } from "./hold.ts";
 import { PreparedAudio } from "./prime.ts";
 
@@ -12,12 +13,16 @@ export function prepareBackground(signal: AbortSignal): OutputLease | undefined 
 		sessionInterrupted()
 	)
 		return;
-	const element = document.createElement("audio");
 	const scope = new AbortController();
+	const cancel = () => scope.abort();
+	signal.addEventListener("abort", cancel, { signal: scope.signal });
+	if (!isIOS()) return { idle: scope.signal, cancel, attach() {}, beforeResume: () => true };
+	const element = document.createElement("audio");
 	const background = new VoiceBackground();
 	let output: AudioContext | undefined;
 	let ready = false;
-	const cancel = () => scope.abort();
+	let firstClock = true;
+	let onReady: (() => void) | undefined;
 	const primer = new PreparedAudio(
 		element,
 		() => {
@@ -25,36 +30,53 @@ export function prepareBackground(signal: AbortSignal): OutputLease | undefined 
 			element.removeAttribute("src");
 			element.load();
 			ready = true;
+			onReady?.();
+			onReady = undefined;
 		},
 		cancel,
 	);
 	if (scope.signal.aborted) return;
 	scope.signal.addEventListener("abort", primer.dispose, { once: true });
-	signal.addEventListener("abort", cancel, { signal: scope.signal });
 	return {
 		idle: scope.signal,
 		cancel,
 		attach(context) {
 			output = context;
+			firstClock = context.state === "suspended";
+			if (firstClock)
+				context.addEventListener(
+					"statechange",
+					() => {
+						firstClock = false;
+					},
+					{ once: true, signal: scope.signal },
+				);
 		},
 		beforeResume: () => true,
 		background(interval, current, handback) {
-			if (!output || !ready || scope.signal.aborted) return;
+			if (!output || scope.signal.aborted || interval.aborted) return;
+			if (!ready) {
+				onReady = () => this.background?.(interval, current, handback);
+				return;
+			}
 			const owner = AbortSignal.any([interval, scope.signal]);
-			if (document.visibilityState !== "hidden") {
+			const valid = () => current() && !navigator.mediaSession?.metadata;
+			const context = output;
+			const start = () => {
 				if (
-					document.visibilityState === "visible" ||
-					!handback ||
 					owner.aborted ||
-					!current() ||
+					!valid() ||
 					!background.available ||
-					output.state !== "running" ||
-					sessionInterrupted()
+					sessionInterrupted() ||
+					context.state !== "running"
 				)
 					return;
-				handback();
-			}
-			background.start(element, output, owner, current);
+				handback?.();
+				background.start(element, context, owner, valid);
+			};
+			if (firstClock && context.state === "suspended" && !sessionInterrupted()) {
+				context.addEventListener("statechange", start, { once: true, signal: owner });
+			} else start();
 		},
 	};
 }

@@ -1,3 +1,4 @@
+import { isIOS } from "./devices.ts";
 import { diag } from "./diagnostics.ts";
 import { session } from "./request.ts";
 
@@ -34,11 +35,11 @@ export class VoiceBackground {
 		const valid = () =>
 			!owner.aborted &&
 			current() &&
-			document.visibilityState !== "visible" &&
 			context.state === "running" &&
 			session() === route &&
 			(route?.state === undefined || route.state === "active");
 		if (
+			!isIOS() ||
 			this.#disabled ||
 			this.#end ||
 			!valid() ||

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { Quarantine } from "../continuity.ts";
+import { route } from "../route.ts";
 import { muted } from "./interruption-fixture.mjs";
 
 for (const event of [
@@ -65,9 +66,14 @@ for (const event of [
 		assert.equal(q.view.state, "live");
 		assert.equal(f.system.attached(), lease);
 		f.release();
-		assert(f.el.paused);
-		if (f.el.src) f.native();
-		assert.equal(f.el.paused, !["return", "repeat"].includes(event));
+		if (event === "ordinary") {
+			assert(f.el.loop && !f.el.paused);
+			assert.equal(f.client.snapshot().phase, "paused");
+		} else {
+			assert(f.el.paused);
+			if (f.el.src) f.native();
+			assert.equal(f.el.paused, !["return", "repeat"].includes(event));
+		}
 		f.stale({});
 		assert(f.duplex.muted && !f.events.includes("input"));
 		assert.equal(f.log.filter((x) => x === "play").length, 1);
@@ -132,7 +138,7 @@ test("muted quarantine retains the existing track through speech loss, never own
 	scope.abort();
 });
 
-test("a muted idle Voice lease survives a room outage without attaching Music or restarting the loop", async (t) => {
+test("a muted idle Voice lease survives a room outage without attaching Music; silence waits for verified return", async (t) => {
 	const f = await muted("idle", true);
 	t.after(f.close);
 	assert(!f.system.attached() && f.el.loop);
@@ -149,5 +155,64 @@ test("a muted idle Voice lease survives a room outage without attaching Music or
 	guard.release();
 	assert.equal(f.system.idle(), lease);
 	assert(!f.system.attached() && f.el.paused && f.duplex.muted);
+	await Promise.resolve();
+	assert(f.el.loop && !f.el.paused && f.duplex.muted);
 	assert.equal(f.events.filter((event) => event === "capture").length, 1);
 });
+
+for (const action of ["return", "stop", "provider", "revoked", "offline again"])
+	test(`page loss alone leaves the active Voice route intact: ${action}`, async (t) => {
+		const key = {};
+		let current = true;
+		const pair = route(
+			key,
+			undefined,
+			() => current,
+			undefined,
+			() => pair.close(),
+		);
+		t.after(pair.close);
+		const port = pair.provider.provider(key);
+		const owner = new AbortController();
+		const duplex = port.openDuplex(owner.signal);
+		port.monitor(duplex.signal, {
+			pageIndependent: () => true,
+			check: () => assert.fail("do not run a speech-loss check"),
+		});
+		t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+		assert(pair.hold());
+		t.mock.timers.tick(120000);
+		assert(!duplex.signal.aborted);
+		assert.equal(pair.provider.provider(key), port);
+		assert.throws(() => port.openDuplex(new AbortController().signal), { name: "InvalidStateError" });
+		if (action === "stop") owner.abort();
+		if (action === "provider") current = false;
+		if (action === "offline again") {
+			const verify = Promise.withResolvers();
+			const pending = pair.reconnect(() => verify.promise);
+			pair.interrupt();
+			verify.resolve(false);
+			await pending;
+			assert(!duplex.signal.aborted);
+		}
+		await pair.reconnect(async () => action !== "revoked");
+		const alive = action === "return" || action === "offline again";
+		assert.equal(pair.continuity.state, alive ? "live" : "closed");
+		assert.equal(duplex.signal.aborted, !alive);
+	});
+
+for (const mode of ["voice", "playing", "paused", "idle"])
+	test(`hold Music without muting live Voice or stopping its iOS player: ${mode}`, async (t) => {
+		const f = await muted(mode, false, false);
+		t.after(f.close);
+		const bed = f.el.loop;
+		assert(f.quarantine(true, "music"));
+		assert.equal(f.el.loop, bed);
+		assert(!f.client.dispatch({ type: "play" }));
+		const frame = { inputBuffer: { getChannelData: () => new Float32Array(4), sampleRate: 48000 } };
+		f.stale(frame);
+		assert(f.events.includes("input"));
+		assert(f.quarantine(false, "music"));
+		assert.equal(f.el.loop, bed);
+		assert.equal(f.events.filter((e) => e === "capture").length, 1);
+	});

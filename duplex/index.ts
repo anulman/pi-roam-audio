@@ -1,3 +1,4 @@
+import { isIOS } from "../devices.ts";
 import type { VoiceSystem } from "../system.ts";
 import { currentPolicy, HeadsetDuplex, interruptedDuplex, keepDuplex, requestDuplex } from "./duplex.ts";
 import type { DuplexClient, DuplexCommand, DuplexDriver } from "./duplex-contract.ts";
@@ -127,6 +128,7 @@ class Duplex implements DuplexDriver {
 			release: () => {
 				if (!proof(false)) throw Error("Room offline");
 				this.#held = false;
+				queueMicrotask(() => this.roomReady());
 			},
 		};
 	}
@@ -153,10 +155,12 @@ class Duplex implements DuplexDriver {
 			case "return":
 				return this.#activation.rejoin();
 			case "deny":
+				this.#bedClosed = true;
 				this.#background?.abort();
 				this.#continuity = undefined;
 				return this.#cancelReturn("deny");
 			case "disconnect":
+				if (command.forbidden) this.#bedClosed = true;
 				this.#background?.abort();
 				this.#continuity = undefined;
 				if (this.#client.transport().owner && this.#deviceMuted && this.#activation.pending) {
@@ -188,18 +192,23 @@ class Duplex implements DuplexDriver {
 	#unobserve?: () => void;
 	readonly #activation = new HeadsetActivation();
 	#joining = false;
+	#waking?: AbortController;
 	readonly #onDevices = (): void => {
 		this.#followOutput();
 	};
 	#background?: AbortController;
-	#backgroundInterval(hidden: boolean) {
-		if (!hidden) {
-			this.#background?.abort();
-			this.#background = undefined;
+	#bedClosed = false;
+	roomReady() {
+		if (
+			this.#bedClosed ||
+			this.signal.aborted ||
+			!this.#running ||
+			!this.#playback.existingContext ||
+			!this.#output.background ||
+			(this.#background && !this.#background.signal.aborted) ||
+			!isIOS()
+		)
 			return;
-		}
-		if (this.#background || !this.#output.background) return;
-		this.#background = new AbortController();
 		const track = this.#micStream?.getAudioTracks()[0];
 		const current = () => {
 			const room = this.#client.transport();
@@ -214,23 +223,27 @@ class Duplex implements DuplexDriver {
 				track === this.#micStream?.getAudioTracks()[0]
 			);
 		};
-		if (current())
-			this.#output.background(this.#background.signal, current, () => {
-				// A route reset and a headset press deliver the same activation. Keep this mute until explicit UI consent.
-				if (!this.#deviceMuted) return;
-				this.#deviceMuted = false;
-				this.#cancelReturn("output");
-			});
+		if (!current()) return;
+		this.#background = new AbortController();
+		this.#output.background(this.#background.signal, current, () => {
+			// A route reset and a headset press deliver the same activation. Keep this mute until explicit UI consent.
+			if (!this.#deviceMuted) return;
+			this.#deviceMuted = false;
+			this.#cancelReturn("output");
+		});
 	}
 	#switch?: { start: number; returned: boolean };
 	readonly #onHide = (event: Event): void => {
 		if (event.type === "pagehide") {
 			this.#continuity = undefined;
 			this.#switch = undefined;
+			this.#bedClosed = true;
+			this.#background?.abort();
 			this.#headset.cancel();
 		} else if (document.hidden && (!this.#switch || this.#switch.returned))
 			this.#switch = { start: Date.now(), returned: false };
-		this.#backgroundInterval(event.type !== "pagehide" && document.visibilityState !== "visible");
+		// An older Voice sends no first-welcome notification.
+		if (!this.#background && document.visibilityState !== "visible") this.roomReady();
 		this.#transition.hidden(event.type !== "pagehide" && document.hidden);
 		if (event.type === "pagehide" && this.#retained) this.#releaseDuplex("pagehide");
 		if (!this.#joining || event.type === "pagehide") this.#cancelReturn("visibility");
@@ -250,6 +263,7 @@ class Duplex implements DuplexDriver {
 	}
 
 	readonly #trackMuted = () => {
+		this.#cancelWake();
 		this.#client.trace()("voice.track-alone.signal");
 		const held = this.#retained;
 		if (held) {
@@ -337,6 +351,7 @@ class Duplex implements DuplexDriver {
 	#cancelReturn(
 		cause: "output" | "hold" | "deny" | "room" | "visibility" | "policy" | "toggle" | "processor" | "input",
 	) {
+		this.#cancelWake();
 		this.#activation.cancel();
 		if (this.#joining) {
 			this.#client.trace()(`voice.cancel.${cause}`);
@@ -487,8 +502,51 @@ class Duplex implements DuplexDriver {
 		}
 	}
 
+	#cancelWake(notify = true) {
+		if (!this.#waking) return;
+		this.#waking.abort();
+		this.#waking = undefined;
+		if (notify) this.#update();
+	}
+	async #wakeInput(context: AudioContext, track: MediaStreamTrack) {
+		const lease = this.#output.attached() ?? this.#output.idle?.();
+		const policy = currentPolicy();
+		const wake = new AbortController();
+		const session = (navigator as Navigator & { audioSession?: EventTarget & { state?: string } }).audioSession;
+		session?.addEventListener?.(
+			"statechange",
+			() => {
+				if (session.state === "interrupted") this.#cancelWake();
+			},
+			{ signal: wake.signal },
+		);
+		this.#waking = wake;
+		this.#update();
+		const running = await this.#resume(context, true);
+		wake.abort();
+		if (wake !== this.#waking) return;
+		this.#waking = undefined;
+		const room = this.#client.transport();
+		if (
+			running &&
+			this.#running &&
+			!this.#held &&
+			!document.hidden &&
+			policy() &&
+			!lease?.aborted &&
+			lease === (this.#output.attached() ?? this.#output.idle?.()) &&
+			track === this.#micStream?.getAudioTracks()[0] &&
+			room.owner &&
+			room.online &&
+			!room.awaiting &&
+			available(track) &&
+			isRunning(context)
+		)
+			this.#setMuted(false, false);
+		else this.#update();
+	}
 	get inputRequested() {
-		return !this.#muted || this.#joining;
+		return !this.#muted || this.#joining || !!this.#waking;
 	}
 	/** The microphone is muted: this person stays in the room and hears it, but sends nothing. */
 	get muted(): boolean {
@@ -497,6 +555,7 @@ class Duplex implements DuplexDriver {
 	#setMuted(muted: boolean, headset: boolean) {
 		if (!this.#running) return;
 		if (muted) {
+			this.#cancelWake(false);
 			this.#activation.cancel();
 			this.#continuity = undefined;
 			this.#deviceMuted = headset;
@@ -544,9 +603,9 @@ class Duplex implements DuplexDriver {
 			this.#client.emit({ type: "muted" });
 		} else {
 			const track = this.#micStream?.getAudioTracks()[0];
-			if (!available(track)) return;
+			if (!track || !available(track)) return;
 			if (!document.hidden && this.#micAudioContext?.state === "suspended") {
-				this.#unblock();
+				if (!this.#waking) void this.#wakeInput(this.#micAudioContext, track);
 				return;
 			}
 			if (!this.#ready()) return;
@@ -619,6 +678,7 @@ class Duplex implements DuplexDriver {
 				() => (this.#continuity?.() ? this.#continuity : undefined),
 			);
 
+		this.roomReady();
 		this.#log(`local STT started: ${micAudioContext.state}`);
 		// A suspended microphone context stops the microphone (its processor no longer runs).
 		micAudioContext.addEventListener("statechange", this.#micChange);
@@ -662,6 +722,7 @@ class Duplex implements DuplexDriver {
 			return;
 		}
 		this.#running = false;
+		this.#cancelWake(false);
 		this.#switch = undefined;
 		this.#unfollowTrack();
 		this.#releaseDuplex("shutdown");
@@ -695,7 +756,12 @@ class Duplex implements DuplexDriver {
 			this.#client.emit({ type: "ready" });
 			return;
 		}
-		if (context === this.#micAudioContext && this.#muted) return;
+		if (
+			context === this.#micAudioContext &&
+			this.#muted &&
+			(document.hidden || context !== this.#playback.existingContext || context.state !== "suspended")
+		)
+			return;
 		const pending = this.#switch?.returned ? undefined : this.#switch;
 		void this.#resume(context).then((running) => {
 			if (
@@ -709,9 +775,9 @@ class Duplex implements DuplexDriver {
 	}
 
 	/** Whether `context` runs, resuming it if it can (without a gesture `resume()` may stay pending). */
-	async #resume(context: AudioContext): Promise<boolean> {
+	async #resume(context: AudioContext, explicit = false): Promise<boolean> {
 		if (isRunning(context)) return true;
-		if (context === this.#playback.existingContext && !this.#output.beforeResume(false)) {
+		if (context === this.#playback.existingContext && !this.#output.beforeResume(explicit)) {
 			if (!this.#switch?.returned && this.#canWait())
 				await new Promise<void>((resolve) => setTimeout(resolve, RESUME_WAIT_MS));
 			return isRunning(context);
@@ -840,6 +906,7 @@ class Duplex implements DuplexDriver {
 			this.#micSource = source;
 			this.#micStream = stream;
 			this.#followTrack(stream);
+			this.roomReady();
 			this.#client.emit({ type: "captured" });
 			this.#echoCancellation = wanted;
 		});

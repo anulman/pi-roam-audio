@@ -64,6 +64,7 @@ export function route(
 	}
 	const mix = new AudioMix();
 	let active: AbortSignal | undefined;
+	let independent: AbortSignal | undefined;
 	function begin() {
 		if (live() && !clientKey && active) return prepareBackground(active);
 		if (!live() || !binding) return;
@@ -77,7 +78,7 @@ export function route(
 		hold(signal) {
 			if (signal !== active || signal.aborted || !valid() || !monitor || !speechLost) return false;
 			if (continuity.state === "held") return true;
-			if (!hold()) {
+			if (!hold("speech")) {
 				revoke?.();
 				return false;
 			}
@@ -163,7 +164,8 @@ export function route(
 			active = signal;
 			driver?.voice(signal);
 			try {
-				duplex = createDuplex(signal, voiceSystem(signal, live, mix, begin, devices));
+				const ongoing = () => live() || (independent === signal && valid());
+				duplex = createDuplex(signal, voiceSystem(signal, ongoing, mix, begin, devices));
 				signal.addEventListener(
 					"abort",
 					() => {
@@ -193,13 +195,31 @@ export function route(
 		client: (key, receiver, permission) => bind(key, permission, receiver),
 		pcm: (key, receiver, permission) => bind(key, permission, undefined, receiver),
 	};
-	function hold() {
+	function hold(loss: "page" | "speech" = "page") {
 		if (recording) return false;
 		const source = monitor,
 			renderer = driver,
 			voice = duplex;
 		previews.abort();
 		previews = new AbortController();
+		if (loss === "page" && active && voice && source?.pageIndependent?.()) {
+			const owner = active;
+			return gap.hold(
+				{
+					check: () => valid() && !owner.aborted && source === monitor && renderer === driver && voice === duplex,
+					hold() {
+						independent = owner;
+						return renderer?.quarantine(true, "music") ?? true;
+					},
+					verify: async () => true,
+					release() {
+						independent = undefined;
+						if (renderer && !renderer.quarantine(false, "music")) throw Error("Player lost");
+					},
+				},
+				"page",
+			);
+		}
 		if (renderer && !voice && !monitor && (!active || active.aborted)) {
 			return gap.hold({
 				check: () => valid() && renderer === driver && !duplex,

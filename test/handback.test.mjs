@@ -55,7 +55,7 @@ for (const timing of ["hidden", "visible", "mute after hide"])
 		assert(!f.el.loop);
 		await finish(f);
 		if (timing === "visible") {
-			assert(!f.el.loop);
+			bed(f);
 			f.visibility("hidden");
 		}
 		await settle();
@@ -104,7 +104,6 @@ for (const cause of [
 	"hold",
 	"interruption",
 	"stop Voice",
-	"visible",
 	"resume",
 	"metadata",
 	"OS pause",
@@ -132,9 +131,6 @@ for (const cause of [
 				break;
 			case "stop Voice":
 				f.voice.abort();
-				break;
-			case "visible":
-				f.visibility("visible");
 				break;
 			case "resume":
 				f.action("play");
@@ -209,7 +205,8 @@ test("a released source cannot fail its restored occurrence", async (t) => {
 });
 
 test("an unconfirmed loop is not pause proof for a hidden start", async (t) => {
-	const f = await muted("voice", false, false);
+	const f = await muted("voice", false, false, { waiting: true, visible: true });
+	Object.assign(f.room, { owner: true, awaiting: false });
 	t.after(f.close);
 	f.el.ownerDocument.defaultView = Object.assign(window, f.el.ownerDocument.defaultView);
 	f.visibility("visible");
@@ -225,8 +222,9 @@ test("an unconfirmed loop is not pause proof for a hidden start", async (t) => {
 	assert(f.el.paused && !f.el.loop);
 });
 for (const route of ["idle", "voice"])
-	test(`${route}: unknown visibility requires mute protection, visible ends it`, async (t) => {
-		const f = await muted(route, true);
+	test(`${route}: unknown visibility at startup protects mute across visible return`, async (t) => {
+		const f = await muted(route, true, true, { waiting: true, visible: true });
+		Object.assign(f.room, { owner: true, awaiting: false });
 		t.after(f.close);
 		f.visibility("visible");
 		assert(!f.el.loop);
@@ -236,7 +234,7 @@ for (const route of ["idle", "voice"])
 		f.action("togglemicrophone", { isActivating: true });
 		assert(f.duplex.muted && !f.duplex.inputRequested);
 		f.visibility("visible");
-		assert(!f.el.loop);
+		assert(f.el.loop);
 		f.action("togglemicrophone", { isActivating: true });
 		assert(!f.duplex.inputRequested);
 	});

@@ -82,7 +82,7 @@ test("never admit stale, conflicting or unsupported rows or a Music provider", (
 	assert.equal(clients.read(clients.compose(table)).get(npmMusic), to);
 });
 
-test("a new Music client advertises two whole pairs, never crossed or mutable pins", () => {
+test("a new Music client advertises whole pairs, never crossed or mutable pins", () => {
 	const audio = row(repository, "audio"),
 		music = row(npmMusic, "music", "0.18.1");
 	const next = "2".repeat(40);
@@ -92,6 +92,21 @@ test("a new Music client advertises two whole pairs, never crossed or mutable pi
 	const match = (a, v, key, client = both) =>
 		compatible(eligible(listed(a, v, music), ["self", gitVoice, npmMusic]), gitVoice, npmMusic, key, client);
 	const nextKey = Object.freeze({ ...from, audio: next });
+	const recovered = "3".repeat(40);
+	const recovery = Object.freeze({
+		...to,
+		audio: recovered,
+		provider: Object.freeze({ ...to.provider, commit: recovered }),
+	});
+	const updated = Object.freeze({ ...both, recovery });
+	const restored = (item) => ({ ...item, running: { ...item.running, commit: recovered } });
+	const recoveredKey = Object.freeze({ ...from, audio: recovered });
+	assert(match(restored(audio), restored(voice), recoveredKey, updated));
+	assert(!match(restored(audio), newer(voice), recoveredKey, updated));
+	assert(!match(newer(audio), restored(voice), nextKey, updated));
+	assert(
+		!match(restored(audio), restored(voice), recoveredKey, Object.freeze({ ...both, recovery: { ...recovery } })),
+	);
 	assert(match(audio, voice, from));
 	assert(match(newer(audio), newer(voice), nextKey));
 	assert(!match(newer(audio), voice, nextKey));

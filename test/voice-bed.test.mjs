@@ -7,6 +7,7 @@ import { setup } from "./driver-fixture.mjs";
 
 function solo(t) {
 	const f = setup();
+	navigator.userAgent = "iPhone";
 	t.after(() => f.grant.abort());
 	window.top = window;
 	document.createElement = () => f.el;
